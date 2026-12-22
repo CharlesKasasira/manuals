@@ -376,7 +376,7 @@ function FileDetails({ files, index, select, close, done }: DialogActions & {
     queryFn: async () => (await api<{ data: AssetUsage[] }>(`/assets/${file.id}/usages`)).data, retry: false
   });
   async function remove() {
-    if (!file.canDelete || !window.confirm(`Delete “${file.fileName}” from Files? Links to this file may stop working.`)) return;
+    if (!file.canDelete || !window.confirm(`Delete “${file.fileName}” from Files?`)) return;
     setBusy(true);
     try {
       await api(`/assets/${file.id}`, { method: "DELETE" });
@@ -415,10 +415,10 @@ function FileDetails({ files, index, select, close, done }: DialogActions & {
           <h3 className="font-semibold">Used in</h3>
           {usages.isLoading ? "Checking links…" : usages.isError ? "Could not load links." :
             usages.data?.length ? usages.data.map(({ id, manual, page, context }) => manual &&
-              <Link key={id} href={manualHref(manual, true, page?.slug) as Route} className="block break-words text-emerald-700 hover:underline">
+              <Link key={id} href={manualHref(context === "published" ? { ...manual, status: "published" } : manual, true, page?.slug) as Route} className="block break-words text-emerald-700 hover:underline">
                 {manual.title} <ArrowUpRight className="inline" size={14} />
                 {page && <span className="block text-xs text-slate-600">{page.title}</span>}
-                {context && <span className="block text-xs text-slate-500">{context}</span>}
+                {context && <span className="block text-xs text-slate-500">{context === "both" ? "Draft and published version" : context === "draft" ? "Draft" : context === "published" ? "Published version" : context}</span>}
               </Link>) : <p className="text-slate-500">No visible manual links.</p>}
         </div>
         {file.canDelete && <button disabled={busy} className="inline-flex items-center gap-2 font-medium text-rose-700" onClick={remove}>

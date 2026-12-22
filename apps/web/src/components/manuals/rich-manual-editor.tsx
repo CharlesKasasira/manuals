@@ -2,11 +2,11 @@
 
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Bold, Code2, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Loader2, MessageSquarePlus, Pilcrow, Quote, Table2, Upload, Video, Wand2 } from "lucide-react";
+import { Bold, ChevronDown, FolderOpen, Heading1, Heading2, Image as ImageIcon, Italic, List, ListOrdered, Loader2, MessageSquarePlus, Pilcrow, Quote, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { API_URL, api } from "@/lib/api";
 import { highlightCode, htmlToText, sanitizeRichHtml, videoEmbedUrl } from "@/lib/manual-content";
-import type { PageComment, PageCommentKind, Visibility } from "@/lib/types";
+import type { PageComment, PageCommentKind, Asset } from "@/lib/types";
 
 type SlashCommandId = "procedure" | "warning" | "table" | "code" | "diagram" | "tabs" | "image" | "video";
 export type InlineCommentDraft = { anchor: string; quote: string; body: string; kind: PageCommentKind };
@@ -63,7 +63,7 @@ export function RichManualEditor({
   value,
   onChange,
   placeholder,
-  mediaVisibility = "internal",
+  onUploading, inlineBusy,
   compact = false,
   pinnedComments = [],
   inlineCommentDraft,
@@ -74,7 +74,8 @@ export function RichManualEditor({
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  mediaVisibility?: Visibility;
+  onUploading?: (value: boolean) => void;
+  inlineBusy?: boolean;
   compact?: boolean;
   pinnedComments?: PageComment[];
   inlineCommentDraft?: InlineCommentDraft | null;
@@ -86,6 +87,20 @@ export function RichManualEditor({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [library, setLibrary] = useState<Asset[] | null>(null);
+  const [filter, setFilter] = useState("");
+  useEffect(() => { onUploading?.(uploadingMedia); }, [onUploading, uploadingMedia]);
+
+  async function openLibrary() {
+    setFilter("");
+    setMediaError("");
+    try {
+      const result = await api<{ data: Asset[] }>("/assets?reusable=true");
+      setLibrary(result.data.filter(file => file.kind === "image" && file.scanStatus !== "flagged"));
+    } catch {
+      setMediaError("Could not load images. Try again.");
+    }
+  }
   const [selectedMediaElement, setSelectedMediaElement] = useState<HTMLImageElement | HTMLVideoElement | null>(null);
   const [mediaWidth, setMediaWidth] = useState(100);
   const [imageDraft, setImageDraft] = useState<{ file: File; url: string; zoom: number; x: number; y: number; ratio: string } | null>(null);
@@ -112,7 +127,8 @@ export function RichManualEditor({
   }, [imageDraft]);
 
   function sync() {
-    onChange(sanitizeRichHtml(editorRef.current?.innerHTML ?? ""));
+    const html = sanitizeRichHtml(editorRef.current?.innerHTML ?? "");
+    if (html !== value) onChange(html);
   }
 
   function command(name: string, commandValue?: string) {
@@ -221,7 +237,7 @@ export function RichManualEditor({
   }
 
   function applySlashCommand(command: SlashCommand) {
-    removeSlashQuery();
+    if (slashQuery !== null) removeSlashQuery();
     sync();
     setSlashQuery(null);
 
@@ -285,7 +301,7 @@ export function RichManualEditor({
     setMediaError("");
     const formData = new FormData();
     formData.append("file", file);
-    const uploaded = await api<{ data: { id: string; fileName: string; mimeType?: string | null } }>(`/assets?visibility=${mediaVisibility}`, {
+    const uploaded = await api<{ data: { id: string; fileName: string; mimeType?: string | null } }>("/assets?visibility=private", {
       method: "POST",
       body: formData
     });
@@ -429,7 +445,7 @@ export function RichManualEditor({
 
   return (
     <div className="relative rounded-md border border-line bg-white shadow-sm">
-      <div className="flex flex-wrap items-center gap-1 border-b border-line bg-slate-50 p-2">
+      <div className="sticky top-16 z-10 flex flex-wrap items-center gap-0.5 rounded-t-md border-b border-line bg-slate-50 p-2 sm:gap-1">
         <EditorTool label="Paragraph" onClick={() => command("formatBlock", "p")}><Pilcrow size={15} /></EditorTool>
         <EditorTool label="Heading 1" onClick={() => command("formatBlock", "h2")}><Heading1 size={15} /></EditorTool>
         <EditorTool label="Heading 2" onClick={() => command("formatBlock", "h3")}><Heading2 size={15} /></EditorTool>
@@ -440,21 +456,40 @@ export function RichManualEditor({
         <span className="mx-1 h-6 w-px bg-slate-200" />
         <EditorTool label="Bulleted list" onClick={() => command("insertUnorderedList")}><List size={15} /></EditorTool>
         <EditorTool label="Numbered list" onClick={() => command("insertOrderedList")}><ListOrdered size={15} /></EditorTool>
-        {!compact ? (
-          <>
-            <span className="mx-1 h-6 w-px bg-slate-200" />
-            <EditorTool label="Procedure block" onClick={() => insertHtml(procedureBlock())}><Wand2 size={15} /><span>Procedure</span></EditorTool>
-            <EditorTool label="Warning block" onClick={() => insertHtml(calloutBlock("warning"))}><AlertTriangle size={15} /><span>Warning</span></EditorTool>
-            <EditorTool label="Table" onClick={() => insertHtml(tableBlock())}><Table2 size={15} /><span>Table</span></EditorTool>
-            <EditorTool label="Code block" onClick={() => setCodeDraft((draft) => ({ ...draft, open: true }))}><Code2 size={15} /><span>Code</span></EditorTool>
-            <EditorTool label="Mermaid diagram" onClick={() => setCodeDraft({ open: true, language: "mermaid", code: "flowchart TD\n  Start[Start] --> Decision{Decision}\n  Decision -->|Yes| Done[Done]\n  Decision -->|No| Start" })}><Wand2 size={15} /><span>Diagram</span></EditorTool>
-            <EditorTool label="Code tabs" onClick={() => insertHtml(codeTabsBlock())}><Code2 size={15} /><span>Tabs</span></EditorTool>
-            <EditorTool label="Upload image" onClick={() => imageInputRef.current?.click()}><ImageIcon size={15} /><span>Image</span></EditorTool>
-            <EditorTool label="Embed video" onClick={() => setVideoDraft({ open: true, url: "" })}><Video size={15} /><span>Video</span></EditorTool>
-          </>
-        ) : null}
+        {!compact && <>
+          <EditorTool label="Upload image" onClick={() => imageInputRef.current?.click()}><ImageIcon size={16} /></EditorTool>
+          <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+            onKeyDown={e => { if (e.key === "Escape") e.currentTarget.open = false; }}>
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-1 rounded px-2 text-sm font-medium hover:bg-white">Insert <ChevronDown size={14} /></summary>
+            <div className="absolute right-0 z-20 mt-1 grid max-h-[55vh] w-48 overflow-auto rounded-lg border border-line bg-white p-1 shadow-lg max-sm:fixed max-sm:inset-x-5 max-sm:top-48 max-sm:w-auto"
+              onClick={e => { e.currentTarget.closest("details")!.open = false; }}>
+              <button type="button" className="flex items-center gap-2 rounded p-2 text-left text-sm font-medium text-emerald-700 hover:bg-emerald-50" onClick={openLibrary}>
+                <FolderOpen size={15} />Image from Files
+              </button>
+              {slashCommands.map(item => <button key={item.id} type="button" className="rounded p-2 text-left text-sm hover:bg-slate-100" onClick={() => applySlashCommand(item)}>{item.label}</button>)}
+            </div>
+          </details>
+        </>}
         {!compact ? <span className="ml-auto px-2 text-xs font-medium text-slate-500">{uploadingMedia ? "Uploading..." : `${wordCount} words`}</span> : null}
       </div>
+      {library && <EditorDialog title="Image from Files" onCancel={() => setLibrary(null)}>
+        <input type="search" aria-label="Search images" placeholder="Search images…" className="mb-3 w-full rounded border border-line p-2 text-sm" value={filter} onChange={e => setFilter(e.target.value)} />
+        <div className="grid max-h-[50vh] grid-cols-2 gap-3 overflow-auto sm:grid-cols-3">
+          {library.filter(file => file.fileName.toLowerCase().includes(filter.toLowerCase())).map(file => {
+            const url = `${API_URL}/assets/${file.id}/download`;
+            return <button type="button" className="min-w-0 rounded-md border border-line p-2 text-left text-sm hover:border-emerald-600" key={file.id}
+              onClick={() => {
+                insertHtml(`<img src="${url}" alt="${escapeEditorText(file.fileName)}" width="100%" loading="lazy">`);
+                setLibrary(null);
+              }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={url} loading="lazy" alt="" className="mb-2 h-24 w-full object-contain" />
+              <span className="block truncate">{file.fileName}</span>
+            </button>;
+          })}
+          {!library.some(file => file.fileName.toLowerCase().includes(filter.toLowerCase())) && <p className="col-span-full text-sm">No matching images.</p>}
+        </div>
+      </EditorDialog>}
       {mediaError ? <div className="border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{mediaError}</div> : null}
       <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={(event) => handleImageSelection(event.target.files?.[0])} />
       <input ref={videoInputRef} type="file" accept="video/*" className="hidden" onChange={(event) => handleVideoSelection(event.target.files?.[0])} />
@@ -479,15 +514,15 @@ export function RichManualEditor({
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
+        aria-label="Manual content"
         data-placeholder={placeholder}
         onInput={sync}
-        onBlur={sync}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onMouseUp={updateSelectionAction}
         onPaste={handlePaste}
         onClick={handleEditorClick}
-        className={`manual-editor-surface manual-content relative px-4 py-3 text-sm leading-7 outline-none focus:bg-white ${compact ? "min-h-[130px]" : "min-h-[520px]"}`}
+        className={`manual-editor-surface manual-content relative break-words px-5 py-6 text-base leading-7 sm:px-10 sm:py-8 outline-none focus:bg-white ${compact ? "min-h-[130px]" : "min-h-[520px]"}`}
       />
       {selectionAction ? (
         <button
@@ -548,7 +583,7 @@ export function RichManualEditor({
             />
             <div className="mt-3 flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={onCancelInlineComment}>Cancel</Button>
-              <Button type="button" onClick={() => onCreateInlineComment?.(inlineCommentDraft)} disabled={!inlineCommentDraft.body.trim()}>Pin comment</Button>
+              <Button type="button" onClick={() => onCreateInlineComment?.(inlineCommentDraft)} disabled={inlineBusy || !inlineCommentDraft.body.trim()}>Pin comment</Button>
             </div>
           </div>
         </div>

@@ -6,7 +6,7 @@ import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Copy, FileDown, Printer, Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { htmlToText, markdownToHtml, pageMarkdown, pageRichHtml, richHtmlWithHeadingIds } from "@/lib/manual-content";
+import { headingsFromRichHtml, htmlToText, markdownToHtml, pageMarkdown, pageRichHtml, richHtmlWithHeadingIds } from "@/lib/manual-content";
 import { API_URL, getToken } from "@/lib/api";
 import { Manual, ManualPage } from "@/lib/types";
 import { formatDate, humanizeStatus } from "@/lib/utils";
@@ -182,10 +182,18 @@ function RenderedManualContent({ html }: { html: string }) {
   return <div ref={contentRef} onClick={handleCodeCopy} dangerouslySetInnerHTML={{ __html: enhancedHtml }} />;
 }
 
-function PageSection({ page, onCopy }: { page: ManualPage; onCopy: (hash: string, label: string) => void }) {
+function PageSection({ page, onCopy, share }: { page: ManualPage; share?: string; onCopy: (hash: string, label: string) => void }) {
   const richHtml = pageRichHtml(page);
   const markdown = pageMarkdown(page) || "_No content yet._";
-  const html = richHtmlWithHeadingIds(richHtml || markdownToHtml(markdown), page.slug);
+  const content = richHtmlWithHeadingIds(richHtml || markdownToHtml(markdown), page.slug);
+  const html = share ? content.replace(/(\s(?:src|href)=["'])([^"']+)(["'])/gi, (match, start, url, end) =>
+    url.startsWith(API_URL + "/assets/") && /^\/assets\/[\w-]+\/download$/.test(url.slice(API_URL.length))
+      ? start + url + "?share=" + encodeURIComponent(share) + end : match) : content;
+  if (page.slug === "__document") return (
+    <section id="page-__document" className="manual-content scroll-mt-24 break-words p-5 sm:p-8 [&_h2]:scroll-mt-24 [&_h3]:scroll-mt-24">
+      <RenderedManualContent html={html} />
+    </section>
+  );
   // Keep incoming heading links when the first heading repeats the page title.
   const heading = html.match(/^<h1\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/h1>/i);
   const repeated = heading && htmlToText(heading[2]) === page.title;
@@ -215,13 +223,15 @@ function PageSection({ page, onCopy }: { page: ManualPage; onCopy: (hash: string
   );
 }
 
-export function ReaderLayout({ manual, app = false, preview = false, shared = false }: { manual: Manual; app?: boolean; preview?: boolean; shared?: boolean }) {
+export function ReaderLayout({ manual, app = false, preview = false, shared }: { manual: Manual; app?: boolean; preview?: boolean; shared?: string }) {
   const [contentsOpen, setContentsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activePageSlug, setActivePageSlug] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
   const progressBarRef = useRef<HTMLDivElement>(null);
   const pages = useMemo(() => flatten(manual.tableOfContents ?? manual.pages ?? []), [manual.pages, manual.tableOfContents]);
+  const continuous = pages.length === 1 && pages[0].slug === "__document";
+  const outline = useMemo(() => continuous ? headingsFromRichHtml(richHtmlWithHeadingIds(pageRichHtml(pages[0]), "__document")) : [], [continuous, pages]);
   const normalizedQuery = query.trim().toLowerCase();
   const visiblePages = useMemo(() => {
     if (!normalizedQuery) return pages;
@@ -361,7 +371,14 @@ export function ReaderLayout({ manual, app = false, preview = false, shared = fa
             ) : null}
           </label>
           <nav className="space-y-1">
-            {visiblePages.map((page) => (
+            {continuous && outline.length ? outline.filter(h => h.title.toLowerCase().includes(normalizedQuery)).map(h => (
+              <Link key={h.id} href={`${readerHref}#${h.id}` as Route}
+                className="block break-words rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800"
+                style={{ paddingLeft: 12 + Math.max(0, h.level - 2) * 12 }}
+                onClick={() => { setContentsOpen(false); setQuery(""); requestAnimationFrame(() => document.getElementById(h.id)?.scrollIntoView()); }}>
+                {h.title}
+              </Link>
+            )) : visiblePages.map((page) => (
               <Link key={page.id} onClick={() => {
                 setContentsOpen(false);
                 setQuery("");
@@ -370,7 +387,7 @@ export function ReaderLayout({ manual, app = false, preview = false, shared = fa
                 {page.title}
               </Link>
             ))}
-            {!visiblePages.length ? <p className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-500">No matching pages.</p> : null}
+            {!visiblePages.length ? <p className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-500">No matches.</p> : null}
           </nav>
         </div>
         </aside>
@@ -411,12 +428,12 @@ export function ReaderLayout({ manual, app = false, preview = false, shared = fa
                 </button>
               </>
             ) : null}
-            <button type="button" disabled={!previousPage} onClick={() => previousPage && document.getElementById(`page-${previousPage.slug}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-line bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
+            {!continuous && <><button type="button" disabled={!previousPage} onClick={() => previousPage && document.getElementById(`page-${previousPage.slug}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-line bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
               <ChevronLeft size={16} /> Previous
             </button>
             <button type="button" disabled={!nextPage} onClick={() => nextPage && document.getElementById(`page-${nextPage.slug}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-line bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
               Next <ChevronRight size={16} />
-            </button>
+            </button></>}
             {copyMessage ? <span className="text-sm font-semibold text-emerald-700">{copyMessage}</span> : null}
           </div>
           <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-600">
@@ -425,15 +442,15 @@ export function ReaderLayout({ manual, app = false, preview = false, shared = fa
             {showAuthenticatedDetails ? (
               <>
                 <div><dt>Owner</dt><dd className="font-semibold">{manual.owner?.name || "-"}</dd></div>
-                <div><dt>Pages</dt><dd className="font-semibold">{pages.length}</dd></div>
+                {!continuous && <div><dt>Pages</dt><dd className="font-semibold">{pages.length}</dd></div>}
                 {signals ? <div><dt>Review</dt><dd className="font-semibold capitalize">{humanizeStatus(signals.reviewDueStatus)}</dd></div> : null}
               </>
             ) : null}
           </dl>
         </div>
-        {visiblePages.length ? visiblePages.map((page) => <PageSection key={page.id} page={page} onCopy={handleCopy} />) : pages.length ? (
+        {visiblePages.length ? visiblePages.map((page) => <PageSection key={page.id} page={page} onCopy={handleCopy} share={shared} />) : pages.length ? (
           <div className="manual-content p-6">
-            <RenderedManualContent html="<p>No pages match the current search.</p>" />
+            <RenderedManualContent html="<p>No matching content.</p>" />
           </div>
         ) : (
           <div className="manual-content p-6">

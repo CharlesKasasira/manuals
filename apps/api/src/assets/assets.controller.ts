@@ -12,8 +12,8 @@ export class AssetsController {
   constructor(private readonly assets: AssetsService) {}
 
   @Get()
-  async list(@CurrentUser() user: any) {
-    return { data: await this.assets.list(user) };
+  async list(@CurrentUser() user: any, @Query("reusable") reusable?: string) {
+    return { data: await this.assets.list(user, reusable === "true") };
   }
 
   @Post()
@@ -33,8 +33,9 @@ export class AssetsController {
 
   @Public()
   @Get(":id/download")
-  async download(@CurrentUser() user: any, @Param("id") id: string, @Res() res: any) {
-    const file = await this.assets.download(user, id);
+  async download(@CurrentUser() user: any, @Param("id") id: string, @Query("share") share: string | undefined, @Res() res: any) {
+    const file = await this.assets.download(user, id, share);
+    res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Content-Type", file.mimeType);
     res.setHeader("Content-Disposition", `attachment; filename="${file.fileName}"`);
     file.stream.pipe(res);

@@ -32,22 +32,28 @@ export function sanitizeRichHtml(html = "") {
 }
 
 export function richHtmlWithHeadingIds(html: string, pageSlug: string) {
+  const ids = new Set<string>();
   return sanitizeRichHtml(html).replace(/<h([1-4])([^>]*)>([\s\S]*?)<\/h\1>/gi, (match, level, attrs, content) => {
     if (/\sid\s*=/.test(attrs)) return match;
     const title = htmlToText(content);
-    return `<h${level}${attrs} id="${pageSlug}-${slugify(title)}">${content}</h${level}>`;
+    const base = `${pageSlug}-${slugify(title)}`;
+    let id = base;
+    for (let i = 2; ids.has(id); i++) id = base + "-" + i;
+    ids.add(id);
+    return `<h${level}${attrs} id="${id}">${content}</h${level}>`;
   });
 }
 
 export function headingsFromRichHtml(html = ""): ManualHeading[] {
   const headings: ManualHeading[] = [];
   const safeHtml = sanitizeRichHtml(html);
-  const pattern = /<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi;
+  const pattern = /<h([1-4])([^>]*)>([\s\S]*?)<\/h\1>/gi;
   let match = pattern.exec(safeHtml);
 
   while (match) {
-    const title = htmlToText(match[2]);
-    if (title) headings.push({ level: Number(match[1]), title, id: slugify(title) });
+    const title = htmlToText(match[3]);
+    const id = /\sid=["']([\w-]+)["']/.exec(match[2])?.[1] ?? slugify(title);
+    if (title) headings.push({ level: Number(match[1]), title, id });
     match = pattern.exec(safeHtml);
   }
 
@@ -311,4 +317,23 @@ function sanitizeIframe(attrs: string) {
   const safeSrc = videoEmbedUrl(src);
   if (!safeSrc || /\.(mp4|webm|ogg)$/i.test(safeSrc)) return "";
   return `<iframe src="${safeSrc}" title="Embedded video" loading="eager" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>`;
+}
+
+// Preserve the old section anchors and reading order in a single editable body.
+export function documentHtml(pages: ManualPage[] = [], depth = 0): string {
+  return pages.map(page => {
+    const html = page.draftContentHtml ?? (page.draftMarkdown != null ? markdownToHtml(page.draftMarkdown) :
+      page.publishedContentHtml ?? markdownToHtml(page.publishedMarkdown ?? ""));
+    if (page.slug === "__document") return sanitizeRichHtml(html);
+    const level = Math.min(2 + depth, 4);
+    const title = `<h${level} id="page-${escapeHtml(page.slug)}">${escapeHtml(page.title)}</h${level}>`;
+    const body = sanitizeRichHtml(html).replace(/^<h1\b[^>]*>([\s\S]*?)<\/h1>/i,
+      (heading, text) => htmlToText(text) === page.title ? "" : heading);
+    return title + body + documentHtml(page.children, depth + 1);
+  }).join("");
+}
+
+export function hasContent(html: string) {
+  return Boolean(htmlToText(html.replace(/<h[1-6]\b[^>]*>[\s\S]*?<\/h[1-6]>/gi, "")).replace(/&#(?:160|xa0);|[\s\u200b-\u200d\ufeff]/gi, "")) ||
+    /<(?:img|video|iframe)\b[^>]*\ssrc\s*=\s*["']?[^"'\s>]+/i.test(html);
 }

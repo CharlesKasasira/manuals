@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clipboardImageFiles, slashCommandsForQuery } from "./rich-manual-editor";
-import { governanceStepsForStatus, reorderPagesForDrop } from "./manual-editor";
+import { documentHtml, hasContent } from "@/lib/manual-content";
 import type { ManualPage } from "@/lib/types";
 
 describe("slashCommandsForQuery", () => {
@@ -44,55 +44,16 @@ const page = (id: string, title: string, sortOrder: number, parentId: string | n
   children
 });
 
-describe("reorderPagesForDrop", () => {
-  it("moves a page before a sibling and recalculates sibling order", () => {
-    const updates = reorderPagesForDrop([
-      page("a", "A", 1),
-      page("b", "B", 2),
-      page("c", "C", 3)
-    ], "c", "a", "before");
-
-    expect(updates).toEqual([
-      { id: "c", parentId: null, sortOrder: 1 },
-      { id: "a", parentId: null, sortOrder: 2 },
-      { id: "b", parentId: null, sortOrder: 3 }
-    ]);
+describe("continuous manual", () => {
+  it("combines nested sections in reading order with stable links", () => {
+    const child = { ...page("b", "Safety", 1, "a"), draftContentHtml: "<p>Check</p>" };
+    const root = { ...page("a", "A & B", 1, null, [child]), publishedMarkdown: "Start" };
+    expect(documentHtml([root])).toBe('<h2 id="page-a">A &amp; B</h2><p>Start</p><h3 id="page-b">Safety</h3><p>Check</p>');
   });
 
-  it("nests a page under the drop target", () => {
-    const updates = reorderPagesForDrop([
-      page("a", "A", 1),
-      page("b", "B", 2)
-    ], "b", "a", "inside");
-
-    expect(updates).toContainEqual({ id: "b", parentId: "a", sortOrder: 1 });
-  });
-
-  it("does not allow nesting a page inside its own descendant", () => {
-    const updates = reorderPagesForDrop([
-      page("a", "A", 1, null, [
-        page("b", "B", 1, "a")
-      ])
-    ], "a", "b", "inside");
-
-    expect(updates).toBeNull();
-  });
-});
-
-describe("governanceStepsForStatus", () => {
-  it("marks the current governance stage", () => {
-    expect(governanceStepsForStatus("in_review").map((step) => step.state)).toEqual([
-      "complete",
-      "active",
-      "upcoming",
-      "upcoming"
-    ]);
-  });
-
-  it("returns changes requested to the first step", () => {
-    const steps = governanceStepsForStatus("draft", "changes_requested");
-
-    expect(governanceStepsForStatus("published").map(step => step.id)).not.toContain("changes_requested");
-    expect(steps.find((step) => step.id === "changes_requested")?.state).toBe("active");
+  it("keeps an intentionally cleared draft empty", () => {
+    expect(documentHtml([{ ...page("__document", "Manual", 0), draftContentHtml: "", publishedContentHtml: "Old text" }])).toBe("");
+    expect(hasContent("<div>&nbsp;<br></div>")).toBe(false);
+    expect(hasContent('<img src="image.png">')).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { ManualStatus, PageCommentKind, PageCommentStatus, Visibility } from "@prisma/client";
-import { IsArray, IsEmail, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
+import { IsArray, IsISO8601, Matches, IsEmail, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
 
 export class ListManualsDto {
   @IsOptional()
@@ -23,9 +23,18 @@ export class ListManualsDto {
   tag?: string;
 }
 
+export class SaveDocumentDto {
+  @IsString()
+  contentHtml!: string;
+
+  @IsISO8601()
+  updatedAt!: string;
+}
+
 export class CreateManualDto {
   @IsString()
-  @MaxLength(255)
+  @MaxLength(191)
+  @Matches(/\S/)
   title!: string;
 
   @IsOptional()
@@ -47,7 +56,8 @@ export class CreateManualDto {
 export class UpdateManualDto {
   @IsOptional()
   @IsString()
-  @MaxLength(255)
+  @MaxLength(191)
+  @Matches(/\S/)
   title?: string;
 
   @IsOptional()

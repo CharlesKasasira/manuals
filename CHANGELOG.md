@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Replaced page-by-page authoring with a continuous editor, heading outline, autosave, image reuse and editable manual details. Existing sections become headings on edit and the last release stays available during revisions.
+- Protected draft uploads, tracked file use across drafts and releases, and blocked deletion of linked files. Run the one-time file linking command in README.md for older installations.
+- Blocked empty submissions and releases, required feedback when requesting changes, and added optional independent review and a publication confirmation.
+
 - Aligned navigation, page headings, and content across the workspace, public library, and reader using one responsive page width and shared side padding.
 
 - Updated Files with a gallery and compact list, search, visibility filters, sorting, and a combined preview and usage dialog. Uploads support drag and drop, skipped scans are labeled accurately, and only authorized users see deletion controls.

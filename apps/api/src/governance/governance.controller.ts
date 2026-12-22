@@ -27,7 +27,7 @@ export class GovernanceController {
       },
       orderBy: { updatedAt: "desc" }
     });
-    return { data: pending.flatMap(({ reviews, ...manual }) => reviews.map(review => ({ ...review, manual }))) };
+    return { data: pending.flatMap(({ reviews, ...manual }) => reviews.filter(review => process.env.REQUIRE_INDEPENDENT_REVIEW !== "true" || review.requestedById !== user.id).map(review => ({ ...review, manual }))) };
   }
 
   @Roles(Role.admin)

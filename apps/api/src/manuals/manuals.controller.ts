@@ -1,10 +1,10 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Res } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { Role } from "@prisma/client";
 import { CurrentUser } from "../common/current-user.decorator";
 import { Public } from "../common/public.decorator";
 import { Roles } from "../common/roles.decorator";
-import { CreateManualDto, CreateShareLinkDto, FeedbackDto, ListManualsDto, ReviewCommentDto, ShareManualEmailDto, UpdateManualDto } from "./manuals.dto";
+import { SaveDocumentDto, CreateManualDto, CreateShareLinkDto, FeedbackDto, ListManualsDto, ReviewCommentDto, ShareManualEmailDto, UpdateManualDto } from "./manuals.dto";
 import { ManualsService } from "./manuals.service";
 
 @Controller("manuals")
@@ -31,6 +31,12 @@ export class ManualsController {
   @Roles(Role.manager, Role.admin)
   async update(@CurrentUser() user: any, @Param("id") id: string, @Body() dto: UpdateManualDto) {
     return { data: await this.manuals.update(user, id, dto) };
+  }
+
+  @Put(":id/document")
+  @Roles(Role.manager, Role.admin)
+  async saveDocument(@CurrentUser() user: any, @Param("id") id: string, @Body() dto: SaveDocumentDto) {
+    return { data: await this.manuals.saveDocument(user, id, dto) };
   }
 
   @Delete(":id")

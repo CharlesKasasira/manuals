@@ -150,3 +150,11 @@ describe("ReaderLayout", () => {
     expect(html).toContain("Copy code");
   });
 });
+
+it("uses linked headings and no page controls for a continuous manual", () => {
+  const doc = { ...manual.tableOfContents![0], slug: "__document", publishedContentHtml: '<h2 id="page-old">First</h2><h2>Check</h2><h2>Check</h2>' };
+  const html = renderToString(<ReaderLayout manual={{ ...manual, tableOfContents: [doc] }} app />);
+  expect(html).toContain("reader#page-old");
+  expect(html).toContain("reader#__document-check-2");
+  expect(html).not.toMatch(/>Pages<|>Page<|Previous|Next </);
+});

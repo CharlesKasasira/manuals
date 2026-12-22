@@ -1,10 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AssetKind, AssetScanStatus, Prisma, Role, Visibility } from "@prisma/client";
 import { createReadStream, mkdirSync } from "node:fs";
 import { AuditService } from "../common/audit.service";
-import { workingWhere } from "../manuals/manual-access";
-import { ManualsService } from "../manuals/manuals.service";
+import { publishedWhere, releasedWhere, workingWhere } from "../manuals/manual-access";
+import { createHash } from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
 
 type Actor = { id: string; role: Role } | null;
@@ -14,25 +14,31 @@ export class AssetsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
-    private readonly audit: AuditService,
-    private readonly manuals: ManualsService
+    private readonly audit: AuditService
   ) {}
 
-  async list(user: Actor) {
+  async list(user: Actor, reusable = false) {
     const files = await this.prisma.asset.findMany({
-      where: this.assetReadableWhere(user),
+      where: reusable && user && user.role !== Role.admin
+        ? { OR: [{ uploadedById: user.id }, { visibility: "public" }] }
+        : this.assetReadableWhere(user),
       include: {
-        usages: { where: this.visibleUsages(user), select: { id: true } },
+        usages: { where: this.visibleUsages(user), select: { id: true, context: true, manual: { select: { status: true, visibility: true } } } },
         uploadedBy: { select: { id: true, name: true, email: true } },
-        _count: { select: { usages: { where: this.editableUsages(user) } } }
+        _count: { select: { usages: true } }
       },
       orderBy: { createdAt: "desc" },
       take: 200
     });
-    return files.map(({ _count, storagePath, ...file }) => ({
-      ...file,
-      canDelete: !!user && (user.role === Role.admin || file.uploadedById === user.id || _count.usages > 0)
-    }));
+    return files.map(({ _count, storagePath, usages, ...file }) => {
+      const live = usages.filter(link => link.manual?.status !== "archived" && ["published", "both"].includes(link.context ?? ""));
+      const visibility = file.visibility === "public" || live.some(link => link.manual?.visibility === "public") ? Visibility.public
+        : file.visibility === "internal" || live.some(link => link.manual?.visibility === "internal") ? Visibility.internal : file.visibility;
+      return {
+        ...file, visibility, usages: usages.map(({ id }) => ({ id })),
+        canDelete: !!user && !_count.usages && (user.role === Role.admin || file.uploadedById === user.id)
+      };
+    });
   }
 
   async upload(user: Actor, file: Express.Multer.File, visibility: Visibility = Visibility.internal) {
@@ -53,11 +59,11 @@ export class AssetsService {
     });
     await this.scanAsset(asset.id, file);
     await this.audit.record({ event: "asset_uploaded", actorId: user.id, entityType: "asset", entityId: asset.id });
-    return this.prisma.asset.findUnique({ where: { id: asset.id } });
+    return this.prisma.asset.findUnique({ where: { id: asset.id }, omit: { storagePath: true } });
   }
 
-  async download(user: Actor, id: string) {
-    const asset = await this.requireAssetReadable(user, id);
+  async download(user: Actor, id: string, share?: string) {
+    const asset = await this.requireAssetReadable(user, id, share);
     return { stream: createReadStream(asset.storagePath), fileName: asset.fileName, mimeType: asset.mimeType ?? "application/octet-stream" };
   }
 
@@ -78,14 +84,11 @@ export class AssetsService {
     return { manual: { is: { deletedAt: null, ...workingWhere(user) } } };
   }
 
-  private editableUsages(user: Actor): Prisma.AssetUsageWhereInput {
-    return { manual: { is: { deletedAt: null, ...workingWhere(user, ["contribute"]) } } };
-  }
-
   async remove(user: Actor, id: string) {
     if (!user) throw new ForbiddenException("Authentication required.");
     await this.requireAssetWritable(user, id);
-    await this.prisma.asset.delete({ where: { id } });
+    const { count } = await this.prisma.asset.deleteMany({ where: { id, usages: { none: {} } } });
+    if (!count) throw new ConflictException("This file is still used by a manual. Remove it from the draft and published version first.");
     await this.audit.record({ event: "asset_deleted", actorId: user.id, entityType: "asset", entityId: id });
     return { ok: true };
   }
@@ -98,38 +101,31 @@ export class AssetsService {
     return AssetKind.other;
   }
 
-  assetReadableWhere(user: Actor): Prisma.AssetWhereInput {
+  assetReadableWhere(user: Actor, share?: string): Prisma.AssetWhereInput {
     if (user?.role === Role.admin) return {};
-    if (!user) return { visibility: Visibility.public };
-
-    return {
-      OR: [
-        { visibility: { in: [Visibility.public, Visibility.internal] } },
-        { uploadedById: user.id },
-        {
-          usages: {
-            some: {
-              manual: { is: this.manuals.readableManualWhere(user) }
-            }
-          }
-        }
-      ]
-    };
+    const audiences = [publishedWhere(user)];
+    if (share) audiences.push({
+      ...releasedWhere,
+      shareLinks: { some: { tokenHash: createHash("sha256").update(share).digest("hex"), revokedAt: null, expiresAt: { gt: new Date() } } }
+    });
+    const allowed: Prisma.AssetWhereInput[] = [
+      { visibility: user ? { in: ["public", "internal"] } : "public" },
+      { usages: { some: { context: { in: ["published", "both"] }, manual: { is: { OR: audiences } } } } }
+    ];
+    if (user) allowed.push({ uploadedById: user.id }, { usages: { some: this.visibleUsages(user) } });
+    return { OR: allowed };
   }
 
-  async requireAssetReadable(user: Actor, id: string) {
-    const asset = await this.prisma.asset.findFirst({ where: { id, AND: [this.assetReadableWhere(user)] } });
+  async requireAssetReadable(user: Actor, id: string, share?: string) {
+    const asset = await this.prisma.asset.findFirst({ where: { id, ...this.assetReadableWhere(user, share) } });
     if (!asset) throw new NotFoundException("Asset not found.");
     return asset;
   }
 
   async requireAssetWritable(user: NonNullable<Actor>, id: string) {
-    const asset = await this.prisma.asset.findUnique({
-      where: { id },
-      include: { usages: { where: this.editableUsages(user), select: { id: true }, take: 1 } }
-    });
+    const asset = await this.prisma.asset.findUnique({ where: { id } });
     if (!asset) throw new NotFoundException("Asset not found.");
-    if (user.role === Role.admin || asset.uploadedById === user.id || asset.usages.length) return asset;
+    if (user.role === Role.admin || asset.uploadedById === user.id) return asset;
 
     throw new ForbiddenException("You cannot modify this asset.");
   }

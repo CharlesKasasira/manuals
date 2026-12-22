@@ -1,28 +1,29 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ConflictException, ForbiddenException } from "@nestjs/common";
 import { Role } from "@prisma/client";
 import { AssetsService } from "./assets.service";
 
-describe("File deletion permissions", () => {
+describe("Files", () => {
   it.each([
     [Role.manager, "owner", 0, true],
     [Role.manager, "other", 0, false],
-    [Role.manager, "other", 1, true],
+    [Role.manager, "owner", 1, false],
+    [Role.admin, "other", 1, false],
     [Role.admin, "other", 0, true]
-  ] as const)("matches the delete endpoint for %s, uploader %s and %i editable links", async (role, uploadedById, count, allowed) => {
+  ] as const)("checks both ownership and all references for %s / %s / %i", async (role, uploadedById, count, allowed) => {
     const user = { id: "owner", role };
     const file = { id: "file", uploadedById, storagePath: "/private/path" };
     const asset = {
-      findMany: jest.fn().mockResolvedValue([{ ...file, _count: { usages: count } }]),
-      findUnique: jest.fn().mockResolvedValue({ ...file, usages: count ? [{ id: "link" }] : [] })
+      findMany: jest.fn().mockResolvedValue([{ ...file, usages: [], _count: { usages: count } }]),
+      findUnique: jest.fn().mockResolvedValue(file),
+      deleteMany: jest.fn().mockResolvedValue({ count: count ? 0 : 1 })
     };
-    const service = new AssetsService({ asset } as never, {} as never, {} as never, { readableManualWhere: () => ({}) } as never);
+    const service = new AssetsService({ asset } as never, {} as never, { record: jest.fn() } as never);
     const [listed] = await service.list(user);
     expect(listed.canDelete).toBe(allowed);
     expect(listed).not.toHaveProperty("storagePath");
-    const check = service.requireAssetWritable(user, file.id);
-    if (allowed) await expect(check).resolves.toMatchObject({ id: "file" });
-    else await expect(check).rejects.toThrow(ForbiddenException);
-    expect(asset.findUnique.mock.calls[0][0].include.usages.where)
-      .toEqual(asset.findMany.mock.calls[0][0].include._count.select.usages.where);
+    const result = service.remove(user, file.id);
+    if (allowed) await expect(result).resolves.toEqual({ ok: true });
+    else await expect(result).rejects.toThrow(count ? ConflictException : ForbiddenException);
+    if (count) expect(asset.deleteMany).toHaveBeenCalledWith({ where: { id: file.id, usages: { none: {} } } });
   });
 });

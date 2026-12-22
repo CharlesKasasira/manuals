@@ -5,7 +5,7 @@ import { AuditService } from "../common/audit.service";
 import { MailService } from "../mail/mail.service";
 import { PrismaService } from "../prisma/prisma.service";
 import {
-  CreateManualDto,
+  CreateManualDto, SaveDocumentDto,
   CreateShareLinkDto,
   CreatePageDto,
   FeedbackDto,
@@ -20,13 +20,14 @@ import {
   UpdatePageDto
 } from "./manuals.dto";
 
+import { documentSlug, fileIds, requireContent, syncFiles, workingPages } from "./document";
 import { Actor, capabilities, grantTarget, publishedWhere, workingWhere } from "./manual-access";
 import { pageOrder, publicationInclude, publishedContent, readerInclude, snapshot } from "./publication";
 
 function manualInclude(actor: Actor) {
   return {
     ...readerInclude(actor),
-    reviews: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, decision: true, comment: true } },
+    reviews: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, decision: true, comment: true, requestedById: true } },
     pages: {
       orderBy: pageOrder,
       include: {
@@ -88,7 +89,7 @@ export class ManualsService {
       const access = capabilities(actor, row);
       const working = access.edit || access.review || access.publish;
       const source = working ? { ...row, tags: row.tags.map(item => item.tag) } : publishedContent(row, snapshots.get(row.id));
-      const pages = source.pages.map(page => ({
+      const pages = workingPages<(typeof source.pages)[number]>(source.pages).map(page => ({
         id: page.id, slug: page.slug, title: page.title, status: page.status,
         contentPlain: "contentPlain" in page ? page.contentPlain : this.toPlainText(page.publishedContentHtml || page.publishedMarkdown || "")
       }));
@@ -192,6 +193,7 @@ export class ManualsService {
       }
       if (dto.tagNames) await this.syncTags(id, dto.tagNames, tx);
       // Keep shared URLs stable when an author renames a manual.
+      if (dto.title) await tx.manualPage.updateMany({ where: { manualId: id, slug: documentSlug }, data: { title: dto.title } });
       return tx.manual.update({ where: { id }, data: {
         title: dto.title, description: dto.description, spaceId: dto.spaceId, visibility: dto.visibility
       } });
@@ -208,7 +210,10 @@ export class ManualsService {
 
   async remove(actor: NonNullable<Actor>, id: string) {
     await this.requireManualForWrite(actor, id);
-    await this.prisma.manual.update({ where: { id }, data: { deletedAt: new Date() } });
+    await this.prisma.$transaction([
+      this.prisma.manual.update({ where: { id }, data: { deletedAt: new Date() } }),
+      this.prisma.assetUsage.deleteMany({ where: { manualId: id } })
+    ]);
     await this.audit.record({ event: "manual_deleted", actorId: actor.id, entityType: "manual", entityId: id });
     return { ok: true };
   }
@@ -220,8 +225,8 @@ export class ManualsService {
     if (!count) throw new BadRequestException("This action is no longer available. Refresh the manual and try again.");
   }
 
-  private async beginEdit(tx: Prisma.TransactionClient, id: string) {
-    await this.transition(tx, id, { status: { not: "archived" } }, { status: "draft", reviewState: "none" });
+  private async beginEdit(tx: Prisma.TransactionClient, id: string, updatedAt?: Date) {
+    await this.transition(tx, id, { updatedAt, status: { not: "archived" } }, { status: "draft", reviewState: "none" });
     // Freeze older imports before changing any page title, position or content.
     const legacy = await tx.manual.findFirst({
       where: { id, publishedAt: { not: null }, publishedVersionId: null }, include: publicationInclude
@@ -237,6 +242,36 @@ export class ManualsService {
     }
   }
 
+  async saveDocument(actor: NonNullable<Actor>, id: string, dto: SaveDocumentDto) {
+    const manual = await this.requireManualForWrite(actor, id);
+    return this.prisma.$transaction(async tx => {
+      await this.beginEdit(tx, id, new Date(dto.updatedAt));
+      const data = {
+        title: manual.title, draftContentHtml: dto.contentHtml, contentPlain: this.toPlainText(dto.contentHtml),
+        status: ManualStatus.draft, updatedById: actor.id
+      };
+      const document = await tx.manualPage.upsert({
+        where: { manualId_slug: { manualId: id, slug: documentSlug } },
+        create: { ...data, manualId: id, slug: documentSlug, createdById: actor.id },
+        update: data, select: { id: true }
+      });
+      await syncFiles(tx, id, fileIds([data]), actor);
+      const { updatedAt } = await tx.manual.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } });
+      return { id: document.id, updatedAt };
+    });
+  }
+
+  private async editLegacyPages(tx: Prisma.TransactionClient, id: string) {
+    await this.beginEdit(tx, id);
+    const document = await tx.manualPage.findUnique({ where: { manualId_slug: { manualId: id, slug: documentSlug } }, select: { id: true } });
+    if (document) throw new BadRequestException("This manual uses the continuous editor. Reload it to continue.");
+  }
+
+  private async syncLegacyFiles(tx: Prisma.TransactionClient, id: string, actor: NonNullable<Actor>) {
+    const pages = await tx.manualPage.findMany({ where: { manualId: id } });
+    await syncFiles(tx, id, fileIds(pages), actor);
+  }
+
   async submitReview(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
     await this.requireManualForWrite(actor, id);
     await this.prisma.$transaction(async tx => {
@@ -244,6 +279,8 @@ export class ManualsService {
         OR: [{ status: "draft" }, { status: "published", pages: { some: { status: "draft" } } }],
         pages: { some: {} }
       }, { status: "in_review", reviewState: "pending" });
+      const pages = await tx.manualPage.findMany({ where: { manualId: id } });
+      requireContent(workingPages(pages));
       await tx.reviewRequest.create({
         data: { manualId: id, requestedById: actor.id, decision: "submitted", comment: dto.comment ?? null }
       });
@@ -262,6 +299,7 @@ export class ManualsService {
 
   private async decideReview(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto, decision: "approved" | "changes_requested") {
     await this.requireManualWorkflowAccess(actor, id, ["review"]);
+    if (decision === "changes_requested" && !dto.comment?.trim()) throw new BadRequestException("Explain what needs to change.");
     await this.prisma.$transaction(async tx => {
       await this.transition(tx, id, { status: "in_review", reviewState: "pending" }, {
         status: decision === "approved" ? "approved" : "draft", reviewState: decision,
@@ -270,6 +308,9 @@ export class ManualsService {
       const request = await tx.reviewRequest.findFirst({
         where: { manualId: id, decision: "submitted" }, orderBy: { createdAt: "desc" }
       });
+      if (process.env.REQUIRE_INDEPENDENT_REVIEW === "true" && request?.requestedById === actor.id) {
+        throw new ForbiddenException("Another reviewer must review this submission.");
+      }
       if (!request || (dto.requestId && request.id !== dto.requestId)) {
         throw new BadRequestException("This submission has changed. Refresh the manual before reviewing.");
       }
@@ -289,7 +330,11 @@ export class ManualsService {
         where: { id }, include: { ...publicationInclude, pages: { orderBy: pageOrder } }
       });
       const nextVersion = manual.publishedAt || manual.publishedVersionId ? manual.version + 1 : 1;
-      const saved = snapshot(manual, true);
+      const pages = workingPages(manual.pages);
+      requireContent(pages);
+      const saved = snapshot({ ...manual, pages }, true);
+      const files = fileIds(saved.pages);
+      await syncFiles(tx, id, files, actor, files);
       for (const page of saved.pages) {
         await tx.manualPage.update({
           where: { id: page.id },
@@ -328,9 +373,9 @@ export class ManualsService {
     await this.requireManualForWrite(actor, manualId);
     const slug = await this.uniquePageSlug(manualId, this.slugify(dto.title));
     const page = await this.prisma.$transaction(async tx => {
-      await this.beginEdit(tx, manualId);
+      await this.editLegacyPages(tx, manualId);
       await this.checkParent(tx, manualId, dto.parentId);
-      return tx.manualPage.create({
+      const created = await tx.manualPage.create({
         data: {
           manualId,
           title: dto.title,
@@ -345,6 +390,8 @@ export class ManualsService {
           updatedById: actor.id
         }
       });
+      await this.syncLegacyFiles(tx, manualId, actor);
+      return created;
     });
     await this.audit.record({ event: "manual_updated", actorId: actor.id, entityType: "page", entityId: page.id });
     return page;
@@ -355,9 +402,9 @@ export class ManualsService {
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
     return this.prisma.$transaction(async tx => {
-      await this.beginEdit(tx, page.manualId);
+      await this.editLegacyPages(tx, page.manualId);
       await this.checkParent(tx, page.manualId, dto.parentId, pageId);
-      return tx.manualPage.update({
+      const updated = await tx.manualPage.update({
         where: { id: pageId },
         data: {
           title: dto.title,
@@ -371,6 +418,8 @@ export class ManualsService {
           status: ManualStatus.draft
         }
       });
+      await this.syncLegacyFiles(tx, page.manualId, actor);
+      return updated;
     });
   }
 
@@ -381,7 +430,7 @@ export class ManualsService {
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
     await this.prisma.$transaction(async tx => {
-      await this.beginEdit(tx, page.manualId);
+      await this.editLegacyPages(tx, page.manualId);
       for (const item of dto.pages) {
         const { count } = await tx.manualPage.updateMany({
           where: { id: item.id, manualId: page.manualId }, data: { parentId: item.parentId ?? null, sortOrder: item.sortOrder }
@@ -409,8 +458,9 @@ export class ManualsService {
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
     await this.prisma.$transaction(async tx => {
-      await this.beginEdit(tx, page.manualId);
+      await this.editLegacyPages(tx, page.manualId);
       await tx.manualPage.delete({ where: { id: pageId } });
+      await this.syncLegacyFiles(tx, page.manualId, actor);
     });
     return { ok: true };
   }
@@ -704,11 +754,18 @@ export class ManualsService {
   }
 
   serializeManual(manual: any, actor: Actor = null) {
-    const pages = manual.pages ?? [];
-    const serializedManual = { ...manual };
+    const all = manual.pages ?? [];
+    const pages = workingPages<any>(all);
+    const serializedManual = { ...manual, pages };
+    if (pages.length !== all.length) {
+      serializedManual.pages = [{ ...pages[0], comments: all.flatMap((row: any) => row.comments ?? []) }];
+    }
     delete serializedManual.permissions;
     delete serializedManual.versions;
     serializedManual.access = capabilities(actor, manual);
+    if (process.env.REQUIRE_INDEPENDENT_REVIEW === "true" && manual.status === "in_review" && manual.reviews?.[0]?.requestedById === actor?.id) {
+      serializedManual.access.review = false;
+    }
     const allKnowledgeSignals = this.buildKnowledgeSignals(manual, pages);
     const showQualityScore = this.canViewQualityScore(manual, actor);
     const knowledgeSignals = showQualityScore ? allKnowledgeSignals : { ...allKnowledgeSignals };
@@ -717,7 +774,7 @@ export class ManualsService {
     return {
       ...serializedManual,
       tags: (manual.tags ?? []).map((item: any) => item.tag ?? item),
-      tableOfContents: this.buildTree(pages),
+      tableOfContents: this.buildTree(serializedManual.pages),
       knowledgeSignals
     };
   }
@@ -795,7 +852,8 @@ export class ManualsService {
     let slug = base;
     let index = 2;
     while (await this.prisma.manual.findFirst({ where: { slug, id: ignoreId ? { not: ignoreId } : undefined } })) {
-      slug = `${base}-${index++}`;
+      const suffix = `-${index++}`;
+      slug = base.slice(0, 191 - suffix.length) + suffix;
     }
     return slug;
   }
@@ -822,6 +880,7 @@ export class ManualsService {
     const toc = pages.map((page: any) => `<li><a href="#page-${this.escapeHtml(page.slug)}">${this.escapeHtml(page.title)}</a></li>`).join("");
     const sections = pages.map((page: any) => {
       const body = page.publishedContentHtml || this.escapeHtml(page.publishedMarkdown || "No content yet.").replace(/\n/g, "<br>");
+      if (page.slug === documentSlug) return `<section id="page-__document">${body}</section>`;
       return `<section id="page-${this.escapeHtml(page.slug)}"><h2>${this.escapeHtml(page.title)}</h2>${body}</section>`;
     }).join("\n");
 
@@ -844,7 +903,7 @@ export class ManualsService {
 </head>
 <body>
   <header><p>ManualFlow Offline Pack</p><h1>${this.escapeHtml(manual.title)}</h1><p>${this.escapeHtml(manual.description || "")}</p></header>
-  <main><nav><strong>Contents</strong><ol>${toc}</ol></nav>${sections}</main>
+  <main>${pages[0]?.slug === documentSlug ? "" : `<nav><strong>Contents</strong><ol>${toc}</ol></nav>`}${sections}</main>
 </body>
 </html>`;
   }
@@ -867,6 +926,13 @@ export class ManualsService {
     if (manual.description) pdf.multiline(this.decodeEntities(this.toPlainText(manual.description)), 48, 176, 14, 500, 22);
     pdf.text(metadata, 48, 716, 10, "muted");
     pdf.text(`Generated ${this.formatPdfDate(generatedAt)}`, 48, 734, 10, "muted");
+
+    if (pages[0]?.slug === documentSlug) {
+      pdf.addPage();
+      const text = this.decodeEntities(this.toPlainText(pages[0].publishedContentHtml || ""));
+      pdf.multiline(text, 48, 72, 11, 500, 17);
+      return pdf.render();
+    }
 
     const tocEntries = pages.map((page: any, index: number) => ({ title: page.title, pageNumber: index + 3 }));
     pdf.addPage();

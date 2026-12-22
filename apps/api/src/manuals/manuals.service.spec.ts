@@ -33,6 +33,7 @@ describe("ManualsService", () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn()
       },
+      assetUsage: { findMany: jest.fn().mockResolvedValue([]) },
       reviewRequest: { create: jest.fn() },
       manualVersion: { create: jest.fn().mockResolvedValue({ id: "version-2" }), findMany: jest.fn().mockResolvedValue([]) },
       manualPage: {
@@ -63,6 +64,7 @@ describe("ManualsService", () => {
   it("submits an owned manual for review and records the transition", async () => {
     const { service, prisma, audit } = makeService();
 
+    prisma.manualPage.findMany.mockResolvedValue([{ draftContentHtml: "<p>Instructions</p>" }]);
     await service.submitReview(actor, manual.id, { comment: "Ready" });
 
     expect(prisma.manual.updateMany).toHaveBeenCalledWith({
@@ -365,6 +367,26 @@ describe("ManualsService", () => {
     expect(prisma.manual.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
       cursor: { id: "49" }, skip: 1
     }));
+  });
+
+  it("prevents a submitter deciding their own review when independent review is enabled", async () => {
+    const { service, prisma } = makeService();
+    prisma.reviewRequest.findFirst = jest.fn().mockResolvedValue({ id: "current", requestedById: actor.id });
+    const setting = process.env.REQUIRE_INDEPENDENT_REVIEW;
+    try {
+      process.env.REQUIRE_INDEPENDENT_REVIEW = "true";
+      await expect(service.approve(actor, manual.id, { requestId: "current" })).rejects.toThrow(ForbiddenException);
+      expect(prisma.reviewRequest.create).not.toHaveBeenCalled();
+    } finally {
+      if (setting === undefined) delete process.env.REQUIRE_INDEPENDENT_REVIEW;
+      else process.env.REQUIRE_INDEPENDENT_REVIEW = setting;
+    }
+  });
+
+  it("requires a reason for returning a draft", async () => {
+    const { service, prisma } = makeService();
+    await expect(service.requestChanges(actor, manual.id, { comment: "   " })).rejects.toThrow("Explain");
+    expect(prisma.manual.updateMany).not.toHaveBeenCalled();
   });
 
   it("rejects approval of a submission replaced during review", async () => {

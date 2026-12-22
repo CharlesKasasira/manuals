@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 export function confirmDiscard() {
-  return window.confirm("Discard your unsaved page changes?");
+  return window.confirm("Discard your unsaved manual changes?");
 }
 
 export function useUnsavedChanges(dirty: boolean) {

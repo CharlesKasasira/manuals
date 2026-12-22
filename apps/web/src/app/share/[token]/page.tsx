@@ -27,7 +27,7 @@ export default async function SharedManualPage({ params }: { params: Promise<{ t
         </div>
       </section>
       <div className="page-container py-6">
-        <ReaderLayout manual={manual!} shared />
+        <ReaderLayout manual={manual!} shared={token} />
       </div>
     </main>
   );
