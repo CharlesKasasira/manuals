@@ -10,11 +10,11 @@ const unsafeElementPattern = /<\s*(script|style|object|embed|link|meta)[^>]*>[\s
 const unsafeVoidElementPattern = /<\s*(script|style|object|embed|link|meta)[^>]*\/?>/gi;
 
 export function pageMarkdown(page?: ManualPage | null) {
-  return page?.publishedMarkdown || page?.draftMarkdown || "";
+  return page?.publishedMarkdown || "";
 }
 
 export function pageRichHtml(page?: ManualPage | null) {
-  const richHtml = page?.publishedContentHtml || page?.draftContentHtml;
+  const richHtml = page?.publishedContentHtml;
   if (richHtml?.trim()) return sanitizeRichHtml(richHtml);
   return "";
 }

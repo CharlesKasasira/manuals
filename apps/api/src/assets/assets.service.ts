@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { AssetKind, AssetScanStatus, Prisma, Role, Visibility } from "@prisma/client";
 import { createReadStream, mkdirSync } from "node:fs";
 import { AuditService } from "../common/audit.service";
+import { workingWhere } from "../manuals/manual-access";
 import { ManualsService } from "../manuals/manuals.service";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -18,12 +19,20 @@ export class AssetsService {
   ) {}
 
   async list(user: Actor) {
-    return this.prisma.asset.findMany({
+    const files = await this.prisma.asset.findMany({
       where: this.assetReadableWhere(user),
-      include: { usages: true, uploadedBy: { select: { id: true, name: true, email: true } } },
+      include: {
+        usages: { where: this.visibleUsages(user), select: { id: true } },
+        uploadedBy: { select: { id: true, name: true, email: true } },
+        _count: { select: { usages: { where: this.editableUsages(user) } } }
+      },
       orderBy: { createdAt: "desc" },
       take: 200
     });
+    return files.map(({ _count, storagePath, ...file }) => ({
+      ...file,
+      canDelete: !!user && (user.role === Role.admin || file.uploadedById === user.id || _count.usages > 0)
+    }));
   }
 
   async upload(user: Actor, file: Express.Multer.File, visibility: Visibility = Visibility.internal) {
@@ -56,15 +65,21 @@ export class AssetsService {
     if (!user) throw new ForbiddenException("Authentication required.");
     await this.requireAssetReadable(user, id);
     return this.prisma.assetUsage.findMany({
-      where: {
-        assetId: id,
-        OR: [
-          { manualId: null },
-          { manual: { is: this.manuals.readableManualWhere(user) } }
-        ]
-      },
-      include: { manual: true, page: true }
+      where: { assetId: id, ...this.visibleUsages(user) },
+      include: {
+        manual: { select: { id: true, title: true, slug: true, status: true } },
+        page: { select: { id: true, title: true, slug: true } }
+      }
     });
+  }
+
+  private visibleUsages(user: Actor): Prisma.AssetUsageWhereInput {
+    // Usage records describe the working copy and can include author notes.
+    return { manual: { is: { deletedAt: null, ...workingWhere(user) } } };
+  }
+
+  private editableUsages(user: Actor): Prisma.AssetUsageWhereInput {
+    return { manual: { is: { deletedAt: null, ...workingWhere(user, ["contribute"]) } } };
   }
 
   async remove(user: Actor, id: string) {
@@ -111,20 +126,10 @@ export class AssetsService {
   async requireAssetWritable(user: NonNullable<Actor>, id: string) {
     const asset = await this.prisma.asset.findUnique({
       where: { id },
-      include: { usages: { select: { manualId: true } } }
+      include: { usages: { where: this.editableUsages(user), select: { id: true }, take: 1 } }
     });
     if (!asset) throw new NotFoundException("Asset not found.");
-    if (user.role === Role.admin || asset.uploadedById === user.id) return asset;
-
-    for (const usage of asset.usages) {
-      if (!usage.manualId) continue;
-      try {
-        await this.manuals.requireManualForWrite(user, usage.manualId);
-        return asset;
-      } catch {
-        // Continue checking other linked manuals before denying access.
-      }
-    }
+    if (user.role === Role.admin || asset.uploadedById === user.id || asset.usages.length) return asset;
 
     throw new ForbiddenException("You cannot modify this asset.");
   }

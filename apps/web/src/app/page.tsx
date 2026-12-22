@@ -17,7 +17,7 @@ export default async function HomePage() {
   return (
     <>
       <Topbar />
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      <main className="page-container py-6">
         <ManualBrowser manuals={manuals} />
       </main>
     </>

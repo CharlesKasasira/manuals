@@ -14,8 +14,8 @@ export default async function SharedManualPage({ params }: { params: Promise<{ t
 
   return (
     <main>
-      <section className="border-b border-line bg-slate-950 px-4 py-8 text-white">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <section className="border-b border-line bg-slate-950 py-6 text-white">
+        <div className="page-container flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.22em] text-emerald-300">Private manual share</p>
             <h1 className="mt-2 text-3xl font-semibold">{manual!.title}</h1>
@@ -26,8 +26,8 @@ export default async function SharedManualPage({ params }: { params: Promise<{ t
           </a>
         </div>
       </section>
-      <div className="mx-auto max-w-7xl px-4 py-6">
-        <ReaderLayout manual={manual!} />
+      <div className="page-container py-6">
+        <ReaderLayout manual={manual!} shared />
       </div>
     </main>
   );

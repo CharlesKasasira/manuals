@@ -77,6 +77,19 @@ describe("ReaderLayout", () => {
     expect(html).toContain("Last updated");
   });
 
+  it("never substitutes draft text for an empty publication", () => {
+    const page = { ...manual.tableOfContents![0], publishedMarkdown: null, draftMarkdown: "Hidden draft", draftContentHtml: "<p>Private note</p>" };
+    const html = renderToString(<ReaderLayout manual={{ ...manual, tableOfContents: [page] }} />);
+    expect(html).not.toMatch(/Hidden draft|Private note/);
+    expect(html).toContain("No content yet");
+  });
+
+  it("keeps a repeated heading's anchor on the page title", () => {
+    const html = renderToString(<ReaderLayout manual={manual} />);
+    expect(html).toContain('<h2 id="testing-here-testing-here"');
+    expect(html).not.toContain('<h1 id="testing-here-testing-here"');
+  });
+
   it("renders rich HTML pages before legacy markdown", () => {
     const html = renderToString(
       <ReaderLayout

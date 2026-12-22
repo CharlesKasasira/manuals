@@ -225,7 +225,7 @@ export class MailService {
   }
 
   encodeHeader(value: string) {
-    return /^[\x00-\x7F]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value).toString("base64")}?=`;
+    return /^\p{ASCII}*$/u.test(value) ? value : `=?UTF-8?B?${Buffer.from(value).toString("base64")}?=`;
   }
 
   clean(value: unknown) {

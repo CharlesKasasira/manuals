@@ -11,7 +11,7 @@ import { ReaderLayout } from "./reader-layout";
 export function ManualReader({ slug }: { slug: string }) {
   const manualQuery = useQuery({
     queryKey: ["manual-reader", slug],
-    queryFn: async () => (await api<{ data: Manual }>(`/manuals/${slug}`)).data,
+    queryFn: async () => (await api<{ data: Manual }>(`/manuals/${slug}?view=reader`)).data,
     retry: false
   });
 
@@ -40,9 +40,9 @@ export function ManualReader({ slug }: { slug: string }) {
         <Link href="/app/manuals" className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-line bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50">
           <ArrowLeft size={16} /> Manuals
         </Link>
-        <Link href={`/app/manuals/${manual.slug}` as Route} className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-950 px-4 text-sm font-semibold text-white hover:bg-slate-800">
-          <Pencil size={16} /> Editor
-        </Link>
+        {manual.access?.edit || manual.access?.review || manual.access?.publish ? <Link href={`/app/manuals/${manual.slug}` as Route} className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-950 px-4 text-sm font-semibold text-white hover:bg-slate-800">
+          <Pencil size={16} /> {manual.access.edit ? "Edit" : "Review"}
+        </Link> : null}
       </div>
       <ReaderLayout manual={manual} app />
     </div>

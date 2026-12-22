@@ -185,14 +185,18 @@ function RenderedManualContent({ html }: { html: string }) {
 function PageSection({ page, onCopy }: { page: ManualPage; onCopy: (hash: string, label: string) => void }) {
   const richHtml = pageRichHtml(page);
   const markdown = pageMarkdown(page) || "_No content yet._";
-  const renderedHtml = richHtml ? richHtmlWithHeadingIds(richHtml, page.slug) : richHtmlWithHeadingIds(markdownToHtml(markdown), page.slug);
+  const html = richHtmlWithHeadingIds(richHtml || markdownToHtml(markdown), page.slug);
+  // Keep incoming heading links when the first heading repeats the page title.
+  const heading = html.match(/^<h1\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/h1>/i);
+  const repeated = heading && htmlToText(heading[2]) === page.title;
+  const renderedHtml = repeated ? html.slice(heading[0].length) : html;
 
   return (
     <section id={`page-${page.slug}`} className="scroll-mt-24 border-b border-line last:border-b-0">
       <div className="flex items-start justify-between gap-4 border-b border-line bg-slate-50 px-6 py-4">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Page</p>
-          <h2 className="mt-1 text-xl font-semibold text-slate-950">{page.title}</h2>
+          <h2 id={repeated ? heading[1] : undefined} className="mt-1 text-xl font-semibold text-slate-950">{page.title}</h2>
         </div>
         <button
           type="button"
@@ -211,7 +215,8 @@ function PageSection({ page, onCopy }: { page: ManualPage; onCopy: (hash: string
   );
 }
 
-export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: boolean }) {
+export function ReaderLayout({ manual, app = false, preview = false, shared = false }: { manual: Manual; app?: boolean; preview?: boolean; shared?: boolean }) {
+  const [contentsOpen, setContentsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activePageSlug, setActivePageSlug] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
@@ -222,13 +227,13 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
     if (!normalizedQuery) return pages;
     return pages.filter((page) => pageText(page).toLowerCase().includes(normalizedQuery));
   }, [normalizedQuery, pages]);
-  const readerHref = app ? `/app/manuals/${manual.slug}/reader` : `/manuals/${manual.slug}`;
+  const readerHref = preview || shared ? "" : app ? `/app/manuals/${manual.slug}/reader` : `/manuals/${manual.slug}`;
   const signals = manual.knowledgeSignals;
   const readingMinutes = signals?.readingTimeMinutes ?? Math.max(1, Math.ceil(pages.reduce((total, page) => total + pageText(page).split(/\s+/).filter(Boolean).length, 0) / 220));
-  const activePageIndex = pages.findIndex((page) => page.slug === activePageSlug);
+  const activePageIndex = visiblePages.findIndex((page) => page.slug === activePageSlug);
   const effectiveActivePageIndex = activePageIndex >= 0 ? activePageIndex : 0;
-  const previousPage = effectiveActivePageIndex > 0 ? pages[effectiveActivePageIndex - 1] : null;
-  const nextPage = effectiveActivePageIndex < pages.length - 1 ? pages[effectiveActivePageIndex + 1] : null;
+  const previousPage = effectiveActivePageIndex > 0 ? visiblePages[effectiveActivePageIndex - 1] : null;
+  const nextPage = effectiveActivePageIndex < visiblePages.length - 1 ? visiblePages[effectiveActivePageIndex + 1] : null;
   const showAuthenticatedDetails = app;
 
   useEffect(() => {
@@ -255,7 +260,12 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
   }, []);
 
   useEffect(() => {
-    const sections = pages
+    const target = document.getElementById(window.location.hash.slice(1));
+    if (target) target.scrollIntoView({ block: "start" });
+  }, [manual.id]);
+
+  useEffect(() => {
+    const sections = visiblePages
       .map((page) => document.getElementById(`page-${page.slug}`))
       .filter((section): section is HTMLElement => Boolean(section));
     if (!sections.length) return undefined;
@@ -268,7 +278,7 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
 
     sections.forEach((section) => observer.observe(section));
     return () => observer.disconnect();
-  }, [pages]);
+  }, [visiblePages]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -330,7 +340,10 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
         <div className="fixed inset-x-0 top-0 z-40 h-1 bg-transparent print:hidden" aria-hidden="true">
           <div ref={progressBarRef} className="h-full origin-left scale-x-0 bg-emerald-500 will-change-transform" />
         </div>
-        <aside className="hidden lg:block">
+        <button type="button" aria-expanded={contentsOpen} aria-controls="manual-contents" className="rounded-lg border border-line bg-white p-3 text-left font-semibold lg:hidden" onClick={() => setContentsOpen(value => !value)}>
+          {contentsOpen ? "Hide contents" : "Contents and search"}
+        </button>
+        <aside id="manual-contents" className={contentsOpen ? "block" : "hidden lg:block"}>
         <div className="reader-sidebar sticky top-24 rounded-lg border border-line bg-white p-4 shadow-sm">
           <p className="mb-3 text-xs font-bold uppercase tracking-[0.22em] text-emerald-700">Contents</p>
           <label className="mb-3 flex h-10 items-center gap-2 rounded-md border border-line bg-slate-50 px-3 text-sm text-slate-500">
@@ -349,7 +362,11 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
           </label>
           <nav className="space-y-1">
             {visiblePages.map((page) => (
-              <Link key={page.id} href={`${readerHref}#page-${page.slug}` as Route} className={`block rounded-md px-3 py-2 text-sm font-medium hover:bg-emerald-50 hover:text-emerald-800 ${activePageSlug === page.slug ? "bg-emerald-50 text-emerald-800" : "text-slate-700"}`}>
+              <Link key={page.id} onClick={() => {
+                setContentsOpen(false);
+                setQuery("");
+                requestAnimationFrame(() => document.getElementById("page-" + page.slug)?.scrollIntoView());
+              }} href={`${readerHref}#page-${page.slug}` as Route} className={`block rounded-md px-3 py-2 text-sm font-medium hover:bg-emerald-50 hover:text-emerald-800 ${activePageSlug === page.slug ? "bg-emerald-50 text-emerald-800" : "text-slate-700"}`}>
                 {page.title}
               </Link>
             ))}
@@ -361,7 +378,7 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
         <div className="border-b border-line p-6">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <nav className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-500" aria-label="Breadcrumb">
-              <Link href={app ? "/app/manuals" : "/manuals"} className="hover:text-emerald-700">Manuals</Link>
+              <Link href={app || preview ? "/app/manuals" : "/manuals"} className="hover:text-emerald-700">Manuals</Link>
               <span>/</span>
               {showAuthenticatedDetails && manual.space?.name ? (
                 <>
@@ -374,10 +391,8 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
             {showAuthenticatedDetails ? <ManualShareActions manualId={manual.id} compact /> : null}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Badge value={manual.status} />
-            <Badge value={manual.visibility} />
-            <span className="rounded-full border border-line bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600">v{manual.version}</span>
-            <span className="rounded-full border border-line bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600">{readingMinutes} min read</span>
+            {app ? <Badge value={manual.visibility} /> : null}
+            {preview ? <span className="text-sm font-semibold">Draft preview</span> : <span className="text-sm font-medium">v{manual.version}</span>}
           </div>
           {showAuthenticatedDetails ? (
             <>
@@ -404,50 +419,17 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
             </button>
             {copyMessage ? <span className="text-sm font-semibold text-emerald-700">{copyMessage}</span> : null}
           </div>
-          <div className={`mt-5 grid gap-3 ${showAuthenticatedDetails ? "sm:grid-cols-4" : "sm:grid-cols-2"}`}>
+          <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-600">
+            <div><dt>Last updated</dt><dd className="font-semibold">{formatDate(manual.updatedAt)}</dd></div>
+            <div><dt>Reading time</dt><dd className="font-semibold">{readingMinutes} min</dd></div>
             {showAuthenticatedDetails ? (
-              <div className="rounded-lg border border-line bg-slate-50 p-3">
-                <p className="text-xs uppercase text-slate-500">Owner</p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">{manual.owner?.name || "-"}</p>
-              </div>
+              <>
+                <div><dt>Owner</dt><dd className="font-semibold">{manual.owner?.name || "-"}</dd></div>
+                <div><dt>Pages</dt><dd className="font-semibold">{pages.length}</dd></div>
+                {signals ? <div><dt>Review</dt><dd className="font-semibold capitalize">{humanizeStatus(signals.reviewDueStatus)}</dd></div> : null}
+              </>
             ) : null}
-            <div className="rounded-lg border border-line bg-slate-50 p-3">
-              <p className="text-xs uppercase text-slate-500">Last updated</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900">{formatDate(manual.updatedAt)}</p>
-            </div>
-            <div className="rounded-lg border border-line bg-slate-50 p-3">
-              <p className="text-xs uppercase text-slate-500">Reading time</p>
-              <p className="mt-1 text-sm font-semibold text-slate-900">{readingMinutes} min</p>
-            </div>
-            {showAuthenticatedDetails ? (
-              <div className="rounded-lg border border-line bg-slate-50 p-3">
-                <p className="text-xs uppercase text-slate-500">Space</p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">{manual.space?.name || "-"}</p>
-              </div>
-            ) : null}
-          </div>
-          {signals ? (
-            <div className={`mt-3 grid gap-3 ${showAuthenticatedDetails ? "sm:grid-cols-3" : "sm:grid-cols-1"}`}>
-              {showAuthenticatedDetails ? (
-                <div className="rounded-lg border border-line bg-white p-3">
-                  <p className="text-xs uppercase text-slate-500">Pages</p>
-                  <p className="mt-1 text-sm font-semibold text-slate-900">{signals.pageCount}</p>
-                </div>
-              ) : null}
-              {showAuthenticatedDetails && typeof signals.qualityScore === "number" ? (
-                <div className="rounded-lg border border-line bg-white p-3">
-                  <p className="text-xs uppercase text-slate-500">Quality</p>
-                  <p className="mt-1 text-sm font-semibold text-slate-900">{signals.qualityScore}%</p>
-                </div>
-              ) : null}
-              {showAuthenticatedDetails ? (
-                <div className="rounded-lg border border-line bg-white p-3">
-                  <p className="text-xs uppercase text-slate-500">Review</p>
-                  <p className="mt-1 text-sm font-semibold capitalize text-slate-900">{humanizeStatus(signals.reviewDueStatus)}</p>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          </dl>
         </div>
         {visiblePages.length ? visiblePages.map((page) => <PageSection key={page.id} page={page} onCopy={handleCopy} />) : pages.length ? (
           <div className="manual-content p-6">
@@ -460,7 +442,7 @@ export function ReaderLayout({ manual, app = false }: { manual: Manual; app?: bo
         )}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line p-5 text-sm text-slate-600">
           <span>Last updated {formatDate(manual.updatedAt)}</span>
-          <span>Version {manual.version}</span>
+          {preview ? null : <span>Version {manual.version}</span>}
         </footer>
         </article>
       </div>

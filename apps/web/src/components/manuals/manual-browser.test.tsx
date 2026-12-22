@@ -47,19 +47,19 @@ describe("ManualBrowser", () => {
   it("server-renders manual cards, counts, filters, tags, and console links", () => {
     const html = renderBrowser(<ManualBrowser manuals={manuals} hrefPrefix="/app/manuals" />);
 
-    expect(html).toContain("Find trusted operating guidance.");
-    expect(html).toContain("2 manuals");
+    expect(html).toContain("Search manuals and procedures");
     expect(html).toContain("2 results");
     expect(html).toContain("Network Operations Manual");
     expect(html).toContain("Private Draft");
-    expect(html).toContain("#Operations");
+    expect(html).toContain("Operations");
     expect(html).toContain("/app/manuals/network-operations-manual");
   });
 
   it("server-renders a useful empty state", () => {
     const html = renderBrowser(<ManualBrowser manuals={[]} />);
 
-    expect(html).toContain("0 manuals");
+    expect(html).toContain("0 results");
+    expect(html).not.toContain("All statuses");
     expect(html).toContain("No matching manuals found.");
   });
 });

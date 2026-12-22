@@ -23,8 +23,8 @@ export class ManualsController {
   }
 
   @Get(":slug")
-  async show(@CurrentUser() user: any, @Param("slug") slug: string) {
-    return { data: await this.manuals.getBySlug(user, slug) };
+  async show(@CurrentUser() user: any, @Param("slug") slug: string, @Query("view") view?: string) {
+    return { data: await this.manuals.getBySlug(user, slug, view === "reader") };
   }
 
   @Patch(":id")

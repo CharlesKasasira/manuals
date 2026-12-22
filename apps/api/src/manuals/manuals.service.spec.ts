@@ -16,6 +16,8 @@ describe("ManualsService", () => {
     version: 1,
     reviewState: ReviewState.none,
     deletedAt: null,
+    updatedAt: new Date(),
+    space: { id: "space-1", name: "Operations", slug: "operations" },
     pages: [],
     tags: []
   };
@@ -28,10 +30,11 @@ describe("ManualsService", () => {
         findFirst: jest.fn().mockResolvedValue(manual),
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn().mockResolvedValue(manual),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn()
       },
       reviewRequest: { create: jest.fn() },
-      manualVersion: { create: jest.fn().mockResolvedValue({ id: "version-2" }) },
+      manualVersion: { create: jest.fn().mockResolvedValue({ id: "version-2" }), findMany: jest.fn().mockResolvedValue([]) },
       manualPage: {
         update: jest.fn(),
         findUnique: jest.fn(),
@@ -62,8 +65,8 @@ describe("ManualsService", () => {
 
     await service.submitReview(actor, manual.id, { comment: "Ready" });
 
-    expect(prisma.manual.update).toHaveBeenCalledWith({
-      where: { id: manual.id },
+    expect(prisma.manual.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: manual.id, pages: { some: {} } }),
       data: { status: ManualStatus.in_review, reviewState: ReviewState.pending }
     });
     expect(prisma.reviewRequest.create).toHaveBeenCalledWith({
@@ -135,7 +138,9 @@ describe("ManualsService", () => {
     };
     const { service, prisma, audit } = makeService({
       manual: {
-        findUnique: jest.fn().mockResolvedValue({ ...manual, status: ManualStatus.approved, pages: [page] }),
+        findUnique: jest.fn().mockResolvedValue(manual),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ ...manual, publishedAt: new Date(), status: ManualStatus.approved, pages: [page] }),
         findFirst: jest.fn().mockResolvedValue(manual),
         update: jest.fn().mockResolvedValue(manual),
         findMany: jest.fn().mockResolvedValue([])
@@ -144,6 +149,10 @@ describe("ManualsService", () => {
 
     await service.publish(actor, manual.id);
 
+    expect(prisma.manual.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: "approved", reviewState: "approved" }),
+      data: { status: "published" }
+    });
     expect(prisma.manualPage.update).toHaveBeenCalledWith({
       where: { id: page.id },
       data: {
@@ -155,7 +164,7 @@ describe("ManualsService", () => {
     });
     expect(prisma.manual.update).toHaveBeenCalledWith({
       where: { id: manual.id },
-      data: expect.objectContaining({ status: ManualStatus.published, reviewState: ReviewState.approved, version: 2 })
+      data: expect.objectContaining({ publishedVersionId: "version-2", version: 2 })
     });
     expect(prisma.manualVersion.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ manualId: manual.id, version: 2, publishedBy: actor.id })
@@ -169,8 +178,9 @@ describe("ManualsService", () => {
   it("exports a readable manual as a real PDF document", async () => {
     const { service } = makeService({
       manual: {
-        findUnique: jest.fn().mockResolvedValue({
+        findFirst: jest.fn().mockResolvedValue({
           ...manual,
+          status: "published",
           owner: { name: "Manuals Admin" },
           updatedAt: new Date("2026-05-28T00:00:00.000Z"),
           pages: [
@@ -182,7 +192,6 @@ describe("ManualsService", () => {
             }
           ]
         }),
-        findFirst: jest.fn().mockResolvedValue(manual),
         update: jest.fn(),
         findMany: jest.fn()
       }
@@ -233,6 +242,7 @@ describe("ManualsService", () => {
     };
     const { service, prisma, audit } = makeService({
       manual: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         findUnique: jest.fn().mockResolvedValue({ ...manual, status: ManualStatus.published, pages: [page] }),
         findFirst: jest.fn().mockResolvedValue(manual),
         update: jest.fn().mockResolvedValue(manual),
@@ -260,7 +270,7 @@ describe("ManualsService", () => {
 
     await expect(service.requireManualReadable({ id: "other-user", role: Role.user }, manual.id)).rejects.toBeInstanceOf(NotFoundException);
     expect(prisma.manual.findFirst).toHaveBeenCalledWith({
-      where: expect.objectContaining({ id: manual.id, deletedAt: null })
+      where: expect.objectContaining({ id: manual.id, AND: expect.arrayContaining([expect.objectContaining({ deletedAt: null })]) })
     });
   });
 
@@ -285,10 +295,90 @@ describe("ManualsService", () => {
     expect(prisma.manual.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         deletedAt: null,
-        status: ManualStatus.published,
+        status: { not: ManualStatus.archived },
+        OR: [{ publishedAt: { not: null } }, { status: "published" }],
         visibility: Visibility.public
       }
     }));
+  });
+
+  it("keeps drafts and review notes out of reading, browsing, search and exports", async () => {
+    const original = { id: "1", title: "Live", slug: "live", publishedContentHtml: "<p>Official text</p>" };
+    const row = {
+      ...manual, publishedAt: new Date(), publishedVersionId: "v1", title: "Unreleased title",
+      pages: [{ ...original, title: "Unreleased title", draftContentHtml: "Secret", comments: [{ body: "Private" }] }]
+    };
+    const { service, prisma } = makeService();
+    prisma.manual.findFirst.mockResolvedValue(row);
+    prisma.manual.findMany.mockResolvedValue([row]);
+    prisma.manualVersion.findMany.mockResolvedValue([
+      { id: "v1", manualId: row.id, snapshot: { format: 2, title: "Original", space: manual.space, tags: [], pages: [original] } }
+    ]);
+    const result = await service.getBySlug(null, manual.slug);
+    expect(JSON.stringify(result)).not.toMatch(/Unreleased|Secret|Private|draftContent|comments|versions/);
+    expect(result.pages[0].publishedContentHtml).toContain("Official text");
+    expect(await service.library(null, { search: "Secret" })).toEqual([]);
+    expect(await service.library(null, { search: "Official" })).toHaveLength(1);
+    expect((await service.publicList())[0]).not.toHaveProperty("pages");
+    expect((await service.offlinePack(null, manual.id)).html).not.toContain("Secret");
+    expect((await service.pdfExport(null, manual.id)).buffer.toString()).toContain("Official text");
+  });
+
+  it("reads the published text captured by the original version format", async () => {
+    const { service, prisma } = makeService();
+    const saved = {
+      manual: { title: "Old release", description: null },
+      pages: [{ id: "p", title: "Start", slug: "start", draftMarkdown: "Approved copy", publishedMarkdown: "Superseded copy" }]
+    };
+    prisma.manual.findFirst.mockResolvedValue({
+      ...manual, publishedAt: new Date(), publishedVersionId: "v1",
+      pages: [{ draftMarkdown: "New edit" }]
+    });
+    prisma.manualVersion.findMany.mockResolvedValue([{ id: "v1", manualId: manual.id, snapshot: saved }]);
+    const result = await service.getBySlug(null, manual.slug);
+    expect(result.title).toBe("Old release");
+    expect(result.pages[0].publishedMarkdown).toBe("Approved copy");
+    expect(JSON.stringify(result)).not.toMatch(/Superseded copy|New edit|draftMarkdown/);
+  });
+
+  it("loads only linked versions in one unsorted query and rejects a mismatched manual", async () => {
+    const { service, prisma } = makeService();
+    prisma.manual.findMany.mockResolvedValue([
+      { ...manual, publishedVersionId: "v1" },
+      { ...manual, id: "second", publishedVersionId: "v2" }
+    ]);
+    prisma.manualVersion.findMany.mockResolvedValue([{ id: "v1", manualId: "second", snapshot: {} }]);
+    await expect(service.publicList()).rejects.toThrow(NotFoundException);
+    expect(prisma.manualVersion.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.manualVersion.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ["v1", "v2"] } }, select: { id: true, manualId: true, snapshot: true }
+    });
+    expect(prisma.manual.findMany.mock.calls[0][0].include).not.toHaveProperty("versions");
+  });
+
+  it("finds an older matching manual after a full batch of non-matches", async () => {
+    const { service, prisma } = makeService();
+    prisma.manual.findMany
+      .mockResolvedValueOnce(Array.from({ length: 50 }, (_, index) => ({ ...manual, id: String(index) })))
+      .mockResolvedValueOnce([{ ...manual, title: "Needle" }]);
+    expect(await service.publicList({ search: "needle" })).toHaveLength(1);
+    expect(prisma.manual.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      cursor: { id: "49" }, skip: 1
+    }));
+  });
+
+  it("rejects approval of a submission replaced during review", async () => {
+    const { service, prisma } = makeService();
+    prisma.reviewRequest.findFirst = jest.fn().mockResolvedValue({ id: "new" });
+    await expect(service.approve(actor, manual.id, { requestId: "old" })).rejects.toThrow(BadRequestException);
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects stale decisions before recording them", async () => {
+    const { service, prisma } = makeService();
+    prisma.manual.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.approve(actor, manual.id, {})).rejects.toThrow(BadRequestException);
+    expect(prisma.reviewRequest.create).not.toHaveBeenCalled();
   });
 
   it("serializes manual knowledge health signals", () => {

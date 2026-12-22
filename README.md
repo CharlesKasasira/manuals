@@ -1,21 +1,15 @@
 # Manuals
 
-Manuals is a professional manuals governance platform for creating, reviewing, publishing, searching, and reading organizational project manuals.
+Manuals helps teams write, review, publish, and find project instructions.
 
-```
-Backend
-cp .env.example .env
-docker compose up -d mysql
-npm install
-npm run db:generate
-npm run db:migrate
-npm run db:seed
-npm run dev:api
+## How publishing works
 
+1. Open Manuals, create a manual, and save at least one page.
+2. Submit the draft for review. Reviewers can approve it or return it with a note.
+3. Publish the approved draft. The first release is version 1.
+4. Edit any page to start a new draft. The last publication stays available in the reader, search, shared links, and exports until the next approval and release.
 
-Frontend
-npm run dev
-```
+Changes to the title, description, space, tags, page content, or page order reset approval. Visibility changes apply immediately. Archiving removes reader access. Owners and administrators can perform all workflow steps. Other managers need the corresponding contribution, review, or publishing permission.
 
 ## Stack
 
@@ -28,12 +22,12 @@ npm run dev
 1. Copy `.env.example` to `.env`.
 2. Install dependencies with `npm ci` from the committed lockfile.
 3. Start MySQL with `docker compose up -d mysql` or point `DATABASE_URL` at an existing MySQL 8 database.
-4. For local schema authoring, create a migration with `npm run db:migrate:dev`.
+4. Generate the Prisma client with `npm run db:generate`.
 5. Apply existing migrations with `npm run db:migrate`, then run `npm run db:seed`.
 6. Run API with `npm run dev:api`.
 7. Run web with `npm run dev`.
 
-In CI/CD pipelines, use `npm run db:migrate`. It maps to non-interactive `prisma migrate deploy`.
+For local schema changes, create a migration with `npm run db:migrate:dev`. In CI/CD pipelines, use `npm run db:migrate`. It maps to non-interactive `prisma migrate deploy`.
 
 The seeded admin defaults to `admin@manualflow.local` / `Manuals123!`.
 

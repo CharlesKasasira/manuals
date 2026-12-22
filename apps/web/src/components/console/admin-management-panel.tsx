@@ -4,7 +4,7 @@ import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
-import { BarChart3, BookOpen, Check, Copy, Cpu, Database, Filter, HardDrive, KeyRound, Layers3, LockKeyhole, Mail, MessageSquareText, Plus, Power, PowerOff, RotateCw, Send, Server, ShieldCheck, Tag, Trash2, UserCheck, UserCog, UserX, Users } from "lucide-react";
+import { BarChart3, BookOpen, Check, Copy, Cpu, Database, Filter, HardDrive, KeyRound, Mail, MessageSquareText, Plus, Power, PowerOff, RotateCw, Send, Server, ShieldCheck, Tag, Trash2, UserCheck, UserCog, UserX } from "lucide-react";
 import Link from "next/link";
 import type { Route } from "next";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +17,12 @@ import { formatDate } from "@/lib/utils";
 export type AdminSection = "overview" | "users" | "teams" | "permissions" | "api-keys" | "mail" | "audit" | "system" | "comments" | "auth" | "analytics";
 type Tab = Exclude<AdminSection, "overview">;
 type RunAction = (action: () => Promise<unknown>, success: string) => Promise<unknown>;
-const adminTabs: Tab[] = ["users", "teams", "permissions", "api-keys", "mail", "audit", "comments", "auth", "analytics", "system"];
+const groups: { title: string; items: Tab[] }[] = [
+  { title: "People and access", items: ["users", "teams", "permissions"] },
+  { title: "Organization", items: ["system"] },
+  { title: "Integrations", items: ["auth", "mail", "api-keys", "analytics"] },
+  { title: "Activity", items: ["comments", "audit"] }
+];
 const tabLabels: Record<Tab, string> = {
   users: "Users",
   teams: "Groups",
@@ -27,7 +32,7 @@ const tabLabels: Record<Tab, string> = {
   audit: "Audit",
   comments: "Comments",
   auth: "Authentication",
-  analytics: "Analytics",
+  analytics: "Tracking providers",
   system: "System Info"
 };
 
@@ -67,7 +72,6 @@ export function AdminManagementPanel({ section = "overview" }: { section?: Admin
   });
 
   const data = overview.data;
-  const activeUsers = data?.users.filter((user) => user.isActive).length ?? 0;
 
   async function run(action: () => Promise<unknown>, success: string) {
     setMessage("");
@@ -87,50 +91,20 @@ export function AdminManagementPanel({ section = "overview" }: { section?: Admin
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-950">Control center</h1>
-          <p className="mt-1 text-sm text-slate-600">Administer identity, access, content operations, integrations, and system trust signals.</p>
+      {section === "overview" ? <>
+        <h1 className="text-2xl font-semibold text-slate-950">Settings</h1>
+        <div className="grid gap-4 md:grid-cols-2">
+          {groups.map(group => (
+            <section key={group.title} className="rounded-lg border border-line bg-white p-5">
+              <h2 className="mb-3 text-lg font-semibold">{group.title}</h2>
+              {group.items.map(item => <Link key={item} href={`/app/admin/${item}` as Route} className="block border-t border-line py-3 text-sm hover:text-emerald-700">{tabLabels[item]} →</Link>)}
+              {group.title === "Activity" ? <Link className="block border-t border-line py-3 text-sm hover:text-emerald-700" href="/app/analytics">Manual analytics →</Link> : null}
+              {group.title === "Organization" ? <p className="border-t border-line py-3 text-sm text-slate-600">Spaces · {data.spaces.map(space => space.name).join(", ") || "None"}</p> : null}
+            </section>
+          ))}
         </div>
-        {message ? <span className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">{message}</span> : null}
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Active users" value={activeUsers} icon={Users} />
-        <Metric label="Teams" value={data.teams.length} icon={UserCheck} />
-        <Metric label="API keys" value={data.apiAccess.keys.length} icon={KeyRound} />
-        <Metric label="Audit events" value={data.auditLogs.length} icon={ShieldCheck} />
-      </div>
-
-      {section === "overview" ? (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          <ControlCenterCard title="Identity" description="Create accounts, activate users, impersonate for support, and assign base roles." value={`${data.users.length} users`} icon={Users} href="/app/admin/users" />
-          <ControlCenterCard title="Access groups" description="Organize people into teams for ownership and reusable access patterns." value={`${data.teams.length} groups`} icon={UserCheck} href="/app/admin/teams" />
-          <ControlCenterCard title="Permissions" description="Grant scoped actions across manuals, spaces, and teams." value={`${data.permissions.length} grants`} icon={ShieldCheck} href="/app/admin/permissions" />
-          <ControlCenterCard title="Integrations" description="Manage automation credentials and API access for connected systems." value={`${data.apiAccess.keys.length} keys`} icon={KeyRound} href="/app/admin/api-keys" />
-          <ControlCenterCard title="Email" description="Configure outbound mail for resets, reviews, and notifications." value={data.mailSettings.configured ? "Configured" : "Not configured"} icon={Mail} href="/app/admin/mail" />
-          <ControlCenterCard title="Audit trail" description="Review administrative and content governance events." value={`${data.auditLogs.length} events`} icon={ShieldCheck} href="/app/admin/audit" />
-          <ControlCenterCard title="Comments" description="Review page comments, reviewer notes, and change requests across manuals." value="Central feed" icon={MessageSquareText} href="/app/admin/comments" />
-          <ControlCenterCard title="Authentication" description="Configure local login, LDAP, Keycloak, and SAML sign-in strategies." value="Strategies" icon={LockKeyhole} href="/app/admin/auth" />
-          <ControlCenterCard title="Analytics" description="Configure Google Analytics and Google Tag Manager tracking." value="Providers" icon={BarChart3} href="/app/admin/analytics" />
-          <ControlCenterCard title="System Info" description="Inspect application, runtime, database, and host information." value={data.mailSettings.configured ? "Ready" : "Review"} icon={Server} href="/app/admin/system" />
-          <ControlCenterCard title="Spaces" description="Track the content spaces available for manuals and permission scopes." value={`${data.spaces.length} spaces`} icon={Layers3} />
-          <ControlCenterCard title="Content estate" description="Monitor manuals governed by this workspace." value={`${data.manuals.length} manuals`} icon={BookOpen} />
-          <ControlCenterCard title="System health" description="Check pending notifications and mail readiness before reviews go out." value={`${data.pendingNotifications} pending`} icon={Mail} href="/app/admin/mail" />
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap gap-2">
-        {adminTabs.map((item) => (
-          <Link
-            key={item}
-            href={`/app/admin/${item}` as Route}
-            className={`rounded-md border px-4 py-2 text-sm font-semibold ${section === item ? "border-slate-950 bg-slate-950 text-white" : "border-line bg-white text-slate-700 hover:bg-slate-50"}`}
-          >
-            {tabLabels[item]}
-          </Link>
-        ))}
-      </div>
+      </> : <Link href="/app/admin" className="inline-block text-sm font-medium text-slate-600">← Settings</Link>}
+      {message ? <p role="status" className="rounded-md border border-line p-3 text-sm">{message}</p> : null}
 
       {section === "users" ? <UsersAdmin data={data} run={run} /> : null}
       {section === "teams" ? <TeamsAdmin data={data} run={run} /> : null}
@@ -158,50 +132,6 @@ function Metric({ label, value, icon: Icon }: { label: string; value: string | n
       </CardContent>
     </Card>
   );
-}
-
-function ControlCenterCard({
-  title,
-  description,
-  value,
-  icon: Icon,
-  active = false,
-  href
-}: {
-  title: string;
-  description: string;
-  value: string;
-  icon: LucideIcon;
-  active?: boolean;
-  href?: Route;
-}) {
-  const content = (
-    <>
-      <div className="flex items-start justify-between gap-3">
-        <span className={`rounded-md border p-2 ${active ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-line bg-slate-50 text-slate-600"}`}>
-          <Icon size={18} />
-        </span>
-        <span className="rounded-full border border-line bg-white px-2.5 py-1 text-xs font-semibold text-slate-600">{value}</span>
-      </div>
-      <div>
-        <h2 className="text-sm font-semibold text-slate-950">{title}</h2>
-        <p className="mt-1 text-sm leading-6 text-slate-600">{description}</p>
-      </div>
-    </>
-  );
-
-  if (href) {
-    return (
-      <Link
-        href={href}
-        className={`grid min-h-40 gap-4 rounded-lg border bg-white p-4 text-left shadow-sm transition hover:border-slate-300 hover:bg-slate-50 ${active ? "border-slate-950 ring-1 ring-slate-950" : "border-line"}`}
-      >
-        {content}
-      </Link>
-    );
-  }
-
-  return <div className="grid min-h-40 gap-4 rounded-lg border border-line bg-white p-4 shadow-sm">{content}</div>;
 }
 
 function CommentsAdmin() {
@@ -270,7 +200,7 @@ function CommentsAdmin() {
       <div className="space-y-3">
         {filtered.length ? filtered.map((comment) => {
           const manual = comment.page?.manual;
-          const href = manual?.slug ? `/app/manuals/${manual.slug}/reader${comment.page?.slug ? `#page-${comment.page.slug}` : ""}` : null;
+          const href = manual?.slug ? `/app/manuals/${manual.slug}${comment.page?.slug ? `#page-${comment.page.slug}` : ""}` : null;
           return (
             <Card key={comment.id}>
               <CardContent className="space-y-3">
@@ -312,7 +242,7 @@ function CommentsAdmin() {
 }
 
 function AuthStrategiesAdmin() {
-  const [selected, setSelected] = useState<AuthStrategyKey>("local");
+  const selected = "keycloak";
   const [draft, setDraft] = useState<AuthStrategies | null>(null);
   const [message, setMessage] = useState("");
   const strategies = useQuery({
@@ -325,17 +255,10 @@ function AuthStrategiesAdmin() {
     if (strategies.data) setDraft(strategies.data);
   }, [strategies.data]);
 
-  if (strategies.isLoading || !draft) return <EmptyState>Loading authentication strategies...</EmptyState>;
   if (strategies.isError) return <ErrorState>Authentication settings require an admin account and a running API.</ErrorState>;
+  if (!draft) return <EmptyState>Loading authentication settings…</EmptyState>;
 
   const current = draft[selected];
-  const strategyList: Array<{ key: AuthStrategyKey; title: string; subtitle: string }> = [
-    { key: "local", title: "Local", subtitle: "Local Database" },
-    { key: "ldap", title: "LDAP / Active Directory", subtitle: "Directory bind and search" },
-    { key: "keycloak", title: "Keycloak", subtitle: "OpenID Connect" },
-    { key: "saml", title: "SAML 2.0", subtitle: "SAML identity provider" }
-  ];
-
   function update(field: string, value: string | boolean | number) {
     setDraft((valueByStrategy) => valueByStrategy ? {
       ...valueByStrategy,
@@ -351,93 +274,20 @@ function AuthStrategiesAdmin() {
     });
     setDraft(response.data);
     await strategies.refetch();
-    setMessage("Authentication strategies saved.");
+    setMessage("Authentication settings saved.");
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-[0.22em] text-emerald-700">Authentication</p>
-          <h2 className="mt-1 text-2xl font-semibold text-slate-950">Authentication</h2>
-          <p className="mt-1 text-sm text-slate-600">Configure login strategies for local accounts and external identity providers.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          {message ? <span className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">{message}</span> : null}
-          <Button type="button" onClick={save}><Check size={16} />Apply</Button>
-        </div>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-[300px_minmax(0,1fr)]">
-        <Card>
-          <CardHeader><div className="text-sm font-semibold text-slate-950">Active Strategies</div></CardHeader>
-          <CardContent className="space-y-2">
-            {strategyList.map((strategy) => {
-              const enabled = Boolean(draft[strategy.key]?.enabled);
-              const active = selected === strategy.key;
-              return (
-                <button
-                  key={strategy.key}
-                  type="button"
-                  onClick={() => setSelected(strategy.key)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-md border px-3 py-3 text-left transition ${active ? "border-emerald-200 bg-emerald-50" : "border-line bg-white hover:bg-slate-50"}`}
-                >
-                  <span>
-                    <span className="block text-sm font-semibold text-slate-950">{String(draft[strategy.key]?.displayName || strategy.title)}</span>
-                    <span className="block text-xs text-slate-500">{strategy.subtitle}</span>
-                  </span>
-                  <span className={`rounded-full px-2 py-1 text-xs font-semibold ${enabled ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{enabled ? "Active" : "Off"}</span>
-                </button>
-              );
-            })}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold text-slate-950">{String(current.displayName)}</h3>
-                <p className="mt-1 text-sm text-slate-500">{authStrategyDescription(selected)}</p>
-              </div>
-              <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                <input type="checkbox" checked={selected === "local" || Boolean(current.enabled)} disabled={selected === "local"} onChange={(event) => update("enabled", event.target.checked)} />
-                Active
-              </label>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
-              <TextField label="Display Name" value={String(current.displayName ?? "")} onChange={(value) => update("displayName", value)} />
-              <SelectField label="Assign Role" value={String(current.assignRole ?? "user")} onChange={(value) => update("assignRole", value)} options={["user", "manager", "admin"]} />
-            </div>
-
-            {selected === "local" ? <LocalAuthFields strategy={current} update={update} /> : null}
-            {selected === "ldap" ? <LdapAuthFields strategy={current} update={update} /> : null}
-            {selected === "keycloak" ? <KeycloakAuthFields strategy={current} update={update} /> : null}
-            {selected === "saml" ? <SamlAuthFields strategy={current} update={update} /> : null}
-
-            <div className="border-t border-line pt-5">
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">Registration</p>
-              <div className="mt-4 space-y-4">
-                <ToggleField label="Allow self-registration" description="Allow users authorized by this strategy to access Manuals." checked={Boolean(current.selfRegistration)} onChange={(checked) => update("selfRegistration", checked)} />
-                <TextField label="Limit to specific email domains" value={String(current.emailDomains ?? "")} onChange={(value) => update("emailDomains", value)} placeholder="renu.ac.ug, example.org" help="Comma-separated domains allowed to register through this strategy." />
-              </div>
-            </div>
-
-            <div className="rounded-md border border-line bg-slate-50 p-4">
-              <p className="text-sm font-semibold text-slate-950">Configuration Reference</p>
-              <div className="mt-3 grid gap-3 text-sm text-slate-600 md:grid-cols-2">
-                <p><span className="font-semibold text-slate-800">Login URL:</span><br />/login</p>
-                <p><span className="font-semibold text-slate-800">Callback URL:</span><br />/auth/sso/{selected}/callback</p>
-                <p><span className="font-semibold text-slate-800">Allowed Origins:</span><br />Configured web origin</p>
-                <p><span className="font-semibold text-slate-800">Token Method:</span><br />HTTP-POST</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+    <section className="space-y-5 rounded-lg border border-line bg-white p-5">
+      <h1 className="text-2xl font-semibold">Authentication</h1>
+      <p className="text-sm text-slate-600">Local sign-in is available. Additional OpenID Connect providers can be configured on the server.</p>
+      <ToggleField label="Keycloak" description="Use Keycloak for single sign-on." checked={Boolean(current.enabled)} onChange={value => update("enabled", value)} />
+      <TextField label="Display name" value={String(current.displayName ?? "")} onChange={value => update("displayName", value)} />
+      <SelectField label="Assign role" value={String(current.assignRole ?? "user")} onChange={value => update("assignRole", value)} options={["user", "manager", "admin"]} />
+      <KeycloakAuthFields strategy={current} update={update} />
+      <Button onClick={() => save().catch(() => setMessage("Could not save authentication settings."))}>Save settings</Button>
+      {message ? <p role="status">{message}</p> : null}
+    </section>
   );
 }
 
@@ -533,28 +383,11 @@ function AnalyticsSettingsAdmin() {
   );
 }
 
-function authStrategyDescription(strategy: AuthStrategyKey) {
-  if (strategy === "local") return "Built-in username and password authentication.";
-  if (strategy === "ldap") return "Bind to LDAP or Active Directory and map directory attributes.";
-  if (strategy === "keycloak") return "Use Keycloak through OpenID Connect.";
-  return "Configure a SAML 2.0 identity provider.";
-}
-
 function TextField({ label, value, onChange, placeholder, help, type = "text" }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; help?: string; type?: string }) {
   return (
     <label className="block">
       <span className="text-sm font-medium text-slate-700">{label}</span>
       <input type={type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} className="mt-1 h-10 w-full rounded-md border border-line px-3 text-sm outline-none focus:border-slate-400" />
-      {help ? <span className="mt-1 block text-xs text-slate-500">{help}</span> : null}
-    </label>
-  );
-}
-
-function TextAreaField({ label, value, onChange, placeholder, help }: { label: string; value: string; onChange: (value: string) => void; placeholder?: string; help?: string }) {
-  return (
-    <label className="block">
-      <span className="text-sm font-medium text-slate-700">{label}</span>
-      <textarea value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} className="mt-1 min-h-28 w-full rounded-md border border-line px-3 py-2 text-sm outline-none focus:border-slate-400" />
       {help ? <span className="mt-1 block text-xs text-slate-500">{help}</span> : null}
     </label>
   );
@@ -583,40 +416,6 @@ function ToggleField({ label, description, checked, onChange }: { label: string;
   );
 }
 
-function LocalAuthFields({ strategy, update }: { strategy: Record<string, string | boolean | number>; update: (field: string, value: string | boolean | number) => void }) {
-  return <ToggleField label="Password reset via email" description="Allow local users to request password reset links when mail is configured." checked={Boolean(strategy.passwordReset ?? true)} onChange={(checked) => update("passwordReset", checked)} />;
-}
-
-function LdapAuthFields({ strategy, update }: { strategy: Record<string, string | boolean | number>; update: (field: string, value: string | boolean | number) => void }) {
-  return (
-    <div className="space-y-4">
-      <div className="grid gap-4 md:grid-cols-2">
-        <TextField label="LDAP URL" value={String(strategy.url ?? "")} onChange={(value) => update("url", value)} placeholder="ldap://serverhost:389" />
-        <TextField label="Admin Bind DN" value={String(strategy.bindDn ?? "")} onChange={(value) => update("bindDn", value)} placeholder="cn=root" />
-        <TextField label="Admin Bind Credentials" value={String(strategy.bindCredentials ?? "")} onChange={(value) => update("bindCredentials", value)} type="password" />
-        <TextField label="Search Base" value={String(strategy.searchBase ?? "")} onChange={(value) => update("searchBase", value)} placeholder="ou=users,o=example.com" />
-        <TextField label="Search Filter" value={String(strategy.searchFilter ?? "")} onChange={(value) => update("searchFilter", value)} placeholder="(uid={{username}})" />
-        <TextField label="TLS Certificate Path" value={String(strategy.tlsCertificatePath ?? "")} onChange={(value) => update("tlsCertificatePath", value)} />
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <ToggleField label="Use TLS" description="Connect using LDAPS or StartTLS." checked={Boolean(strategy.useTls)} onChange={(checked) => update("useTls", checked)} />
-        <ToggleField label="Verify TLS Certificate" description="Reject invalid directory TLS certificates." checked={Boolean(strategy.verifyTls)} onChange={(checked) => update("verifyTls", checked)} />
-      </div>
-      <div className="grid gap-4 md:grid-cols-3">
-        <TextField label="Unique ID Field" value={String(strategy.uniqueIdField ?? "")} onChange={(value) => update("uniqueIdField", value)} />
-        <TextField label="Email Field" value={String(strategy.emailField ?? "")} onChange={(value) => update("emailField", value)} />
-        <TextField label="Display Name Field" value={String(strategy.displayNameField ?? "")} onChange={(value) => update("displayNameField", value)} />
-      </div>
-      <ToggleField label="Map Groups" description="Map directory groups into Manuals groups in a later sync step." checked={Boolean(strategy.mapGroups)} onChange={(checked) => update("mapGroups", checked)} />
-      <div className="grid gap-4 md:grid-cols-3">
-        <TextField label="Group Search Base" value={String(strategy.groupSearchBase ?? "")} onChange={(value) => update("groupSearchBase", value)} />
-        <TextField label="Group Search Filter" value={String(strategy.groupSearchFilter ?? "")} onChange={(value) => update("groupSearchFilter", value)} />
-        <TextField label="Group Name Field" value={String(strategy.groupNameField ?? "")} onChange={(value) => update("groupNameField", value)} />
-      </div>
-    </div>
-  );
-}
-
 function KeycloakAuthFields({ strategy, update }: { strategy: Record<string, string | boolean | number>; update: (field: string, value: string | boolean | number) => void }) {
   return (
     <div className="grid gap-4 md:grid-cols-2">
@@ -626,39 +425,6 @@ function KeycloakAuthFields({ strategy, update }: { strategy: Record<string, str
       <TextField label="Redirect URI" value={String(strategy.redirectUri ?? "")} onChange={(value) => update("redirectUri", value)} placeholder="https://manuals.example.com/auth/sso/keycloak/callback" />
       <TextField label="Scopes" value={String(strategy.scopes ?? "")} onChange={(value) => update("scopes", value)} placeholder="openid email profile" />
       <ToggleField label="Auto-provision users" description="Create local accounts when Keycloak returns a verified email." checked={Boolean(strategy.autoProvision)} onChange={(checked) => update("autoProvision", checked)} />
-    </div>
-  );
-}
-
-function SamlAuthFields({ strategy, update }: { strategy: Record<string, string | boolean | number>; update: (field: string, value: string | boolean | number) => void }) {
-  return (
-    <div className="space-y-4">
-      <div className="grid gap-4 md:grid-cols-2">
-        <TextField label="Entry Point" value={String(strategy.entryPoint ?? "")} onChange={(value) => update("entryPoint", value)} />
-        <TextField label="Issuer" value={String(strategy.issuer ?? "")} onChange={(value) => update("issuer", value)} />
-        <TextField label="Audience" value={String(strategy.audience ?? "")} onChange={(value) => update("audience", value)} />
-        <TextField label="Provider Name" value={String(strategy.providerName ?? "")} onChange={(value) => update("providerName", value)} />
-      </div>
-      <TextAreaField label="Certificate" value={String(strategy.certificate ?? "")} onChange={(value) => update("certificate", value)} />
-      <TextAreaField label="Private Key" value={String(strategy.privateKey ?? "")} onChange={(value) => update("privateKey", value)} />
-      <div className="grid gap-4 md:grid-cols-3">
-        <SelectField label="Signature Algorithm" value={String(strategy.signatureAlgorithm ?? "sha1")} onChange={(value) => update("signatureAlgorithm", value)} options={["sha1", "sha256", "sha512"]} />
-        <SelectField label="Digest Algorithm" value={String(strategy.digestAlgorithm ?? "sha1")} onChange={(value) => update("digestAlgorithm", value)} options={["sha1", "sha256", "sha512"]} />
-        <TextField label="Accepted Clock Skew Milliseconds" value={String(strategy.acceptedClockSkewMs ?? 0)} onChange={(value) => update("acceptedClockSkewMs", Number(value) || 0)} type="number" />
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <TextField label="NameID Format" value={String(strategy.nameIdFormat ?? "")} onChange={(value) => update("nameIdFormat", value)} />
-        <TextField label="Authn Context" value={String(strategy.authnContext ?? "")} onChange={(value) => update("authnContext", value)} />
-        <TextField label="Unique ID Field Mapping" value={String(strategy.uniqueIdField ?? "")} onChange={(value) => update("uniqueIdField", value)} />
-        <TextField label="Email Field Mapping" value={String(strategy.emailField ?? "")} onChange={(value) => update("emailField", value)} />
-        <TextField label="Display Name Field Mapping" value={String(strategy.displayNameField ?? "")} onChange={(value) => update("displayNameField", value)} />
-        <TextField label="Group Field Mapping" value={String(strategy.groupField ?? "")} onChange={(value) => update("groupField", value)} />
-      </div>
-      <div className="grid gap-4 md:grid-cols-3">
-        <ToggleField label="Disable Requested Authn Context" description="Do not request a specific authentication context." checked={Boolean(strategy.disableRequestedAuthnContext)} onChange={(checked) => update("disableRequestedAuthnContext", checked)} />
-        <ToggleField label="Skip Request Compression" description="Send SAML requests without compression." checked={Boolean(strategy.skipRequestCompression)} onChange={(checked) => update("skipRequestCompression", checked)} />
-        <ToggleField label="Map Groups" description="Map SAML group attributes into Manuals groups." checked={Boolean(strategy.mapGroups)} onChange={(checked) => update("mapGroups", checked)} />
-      </div>
     </div>
   );
 }

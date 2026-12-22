@@ -1,6 +1,7 @@
 import { Controller, Get, Param } from "@nestjs/common";
 import { Role } from "@prisma/client";
 import { CurrentUser } from "../common/current-user.decorator";
+import { workingWhere } from "../manuals/manual-access";
 import { ManualsService } from "../manuals/manuals.service";
 import { Roles } from "../common/roles.decorator";
 import { PrismaService } from "../prisma/prisma.service";
@@ -9,16 +10,24 @@ import { PrismaService } from "../prisma/prisma.service";
 export class GovernanceController {
   constructor(private readonly prisma: PrismaService, private readonly manuals: ManualsService) {}
 
+  @Roles(Role.manager, Role.admin)
   @Get("reviews")
-  async reviews(@CurrentUser() user: { id: string; role: Role } | null) {
-    return {
-      data: await this.prisma.reviewRequest.findMany({
-        where: { manual: { is: this.manuals.readableManualWhere(user) } },
-        include: { manual: true, requestedBy: { select: { id: true, name: true } }, reviewer: { select: { id: true, name: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 100
-      })
-    };
+  async reviews(@CurrentUser() user: { id: string; role: Role }) {
+    const pending = await this.prisma.manual.findMany({
+      where: {
+        deletedAt: null, status: "in_review", reviewState: "pending",
+        ...workingWhere(user, ["review"])
+      },
+      select: {
+        id: true, title: true, slug: true,
+        reviews: {
+          where: { decision: "submitted" }, orderBy: { createdAt: "desc" }, take: 1,
+          include: { requestedBy: { select: { id: true, name: true } } }
+        }
+      },
+      orderBy: { updatedAt: "desc" }
+    });
+    return { data: pending.flatMap(({ reviews, ...manual }) => reviews.map(review => ({ ...review, manual }))) };
   }
 
   @Roles(Role.admin)
@@ -35,9 +44,9 @@ export class GovernanceController {
 
   @Get("analytics/manuals/:id")
   async manualAnalytics(@CurrentUser() user: { id: string; role: Role } | null, @Param("id") id: string) {
-    await this.manuals.requireManualReadable(user, id);
-    const [manual, feedbackTotal, helpful, bookmarks, follows] = await Promise.all([
-      this.prisma.manual.findUnique({ where: { id }, select: { id: true, title: true, viewCount: true, version: true, status: true } }),
+    const { title, viewCount, version, status } = await this.manuals.forViewer(user, { id });
+    const manual = { id, title, viewCount, version, status };
+    const [feedbackTotal, helpful, bookmarks, follows] = await Promise.all([
       this.prisma.feedback.count({ where: { manualId: id } }),
       this.prisma.feedback.count({ where: { manualId: id, isHelpful: true } }),
       this.prisma.bookmark.count({ where: { manualId: id } }),

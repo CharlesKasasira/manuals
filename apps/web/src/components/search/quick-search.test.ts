@@ -5,8 +5,9 @@ describe("quickSearchHref", () => {
   it("builds public and app reader links with matched page anchors", () => {
     const manual = { slug: "network-manual", matchedPages: [{ slug: "restart-router" }] };
 
+    expect(quickSearchHref({ ...manual, status: "draft" }, true)).toBe("/app/manuals/network-manual#page-restart-router");
     expect(quickSearchHref(manual, false)).toBe("/manuals/network-manual#page-restart-router");
-    expect(quickSearchHref(manual, true)).toBe("/app/manuals/network-manual#page-restart-router");
+    expect(quickSearchHref(manual, true)).toBe("/app/manuals/network-manual/reader#page-restart-router");
   });
 });
 

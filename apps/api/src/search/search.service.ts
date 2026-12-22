@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
-import { ManualStatus, Prisma, Visibility } from "@prisma/client";
+import { ManualStatus, Visibility } from "@prisma/client";
+import { Actor } from "../manuals/manual-access";
 import { ManualsService } from "../manuals/manuals.service";
 import { PrismaService } from "../prisma/prisma.service";
 
@@ -7,38 +8,14 @@ import { PrismaService } from "../prisma/prisma.service";
 export class SearchService {
   constructor(private readonly prisma: PrismaService, private readonly manuals: ManualsService) {}
 
-  async search(actor: any, query: { q?: string; space?: string; visibility?: Visibility; tag?: string; type?: string }) {
+  async search(actor: Actor, query: { q?: string; space?: string; visibility?: Visibility; tag?: string; status?: ManualStatus; type?: string }) {
     const q = (query.q ?? "").trim();
-    const manualWhere: Prisma.ManualWhereInput = {
-      deletedAt: null,
-      AND: [this.manuals.visibilityWhere(actor)],
-      ...(!actor || actor.role === "user" ? { status: ManualStatus.published } : {})
-    };
-    if (query.space) manualWhere.space = { slug: query.space };
-    if (query.visibility) manualWhere.visibility = query.visibility;
-    if (query.tag) manualWhere.tags = { some: { tag: { slug: query.tag } } };
-    if (q) {
-      const and = Array.isArray(manualWhere.AND) ? manualWhere.AND : [];
-      and.push({ OR: [
-        { title: { contains: q } },
-        { description: { contains: q } },
-        { pages: { some: { OR: [{ title: { contains: q } }, { contentPlain: { contains: q } }] } } },
-        { tags: { some: { tag: { name: { contains: q } } } } }
-      ] });
-      manualWhere.AND = and;
-    }
-
     const includeManuals = !query.type || query.type === "manual";
     const includeAssets = !query.type || query.type === "asset";
 
     const [manuals, assets] = await Promise.all([
       includeManuals
-        ? this.prisma.manual.findMany({
-            where: manualWhere,
-            include: { space: true, tags: { include: { tag: true } }, pages: { orderBy: { sortOrder: "asc" } } },
-            take: 50,
-            orderBy: { updatedAt: "desc" }
-          })
+        ? this.manuals.library(actor, { search: q, status: query.status, space: query.space, tag: query.tag, visibility: query.visibility })
         : [],
       includeAssets
         ? this.prisma.asset.findMany({
@@ -46,6 +23,7 @@ export class SearchService {
               ...(q ? { fileName: { contains: q } } : {}),
               visibility: actor ? { in: [Visibility.public, Visibility.internal] } : Visibility.public
             },
+            select: { id: true, fileName: true, kind: true, visibility: true, mimeType: true, sizeBytes: true, createdAt: true },
             take: 20,
             orderBy: { createdAt: "desc" }
           })
@@ -53,9 +31,9 @@ export class SearchService {
     ]);
 
     const rankedManuals = manuals
-      .map((manual) => {
-        const tags = manual.tags.map((item) => item.tag);
-        const matchedPages = this.matchedPages(manual.pages, q);
+      .map(({ pages, ...manual }) => {
+        const tags = manual.tags;
+        const matchedPages = this.matchedPages(pages, q);
         const rank = this.rankManual({
           title: manual.title,
           description: manual.description,
@@ -108,14 +86,14 @@ export class SearchService {
         if (!normalized) return true;
         return [page.title, page.contentPlain].filter(Boolean).some((value) => String(value).toLowerCase().includes(normalized));
       })
-      .slice(0, 5)
       .map((page) => ({
         id: page.id,
         title: page.title,
         slug: page.slug,
         snippet: this.snippet(page.contentPlain || page.title, q),
         score: this.rankText(page.title, q, 45) + this.rankText(page.contentPlain, q, 20)
-      }));
+      }))
+      .sort((a, b) => b.score - a.score).slice(0, 5);
   }
 
   private snippet(value: string, q: string) {

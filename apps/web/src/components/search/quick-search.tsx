@@ -2,11 +2,12 @@
 
 import type { Route } from "next";
 import { usePathname, useRouter } from "next/navigation";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, FileArchive, Loader2, Search, Sparkles, X } from "lucide-react";
 import { API_URL, getToken } from "@/lib/api";
 import type { SearchAsset, SearchManual, SearchResponse } from "@/lib/types";
+import { manualHref } from "@/lib/manual-links";
 import { formatDate } from "@/lib/utils";
 
 const RECENT_QUICK_SEARCHES_KEY = "manualflow.quickSearches";
@@ -15,10 +16,9 @@ type QuickResult =
   | { id: string; type: "manual"; title: string; subtitle: string; href: string; snippet: string; updatedAt?: string; score: number }
   | { id: string; type: "asset"; title: string; subtitle: string; href: string; snippet: string; updatedAt?: string; score: number };
 
-export function quickSearchHref(manual: Pick<SearchManual, "slug" | "matchedPages">, appMode: boolean) {
+export function quickSearchHref(manual: Pick<SearchManual, "slug"> & { matchedPages: { slug: string }[]; status?: SearchManual["status"] }, appMode: boolean) {
   const topPage = manual.matchedPages?.[0];
-  const prefix = appMode ? "/app/manuals" : "/manuals";
-  return `${prefix}/${manual.slug}${topPage ? `#page-${topPage.slug}` : ""}`;
+  return manualHref(manual, appMode, topPage?.slug);
 }
 
 export function quickAnswerFromResults(results: QuickResult[], query: string) {
@@ -69,7 +69,7 @@ export function QuickSearch() {
       setOpen(true);
     }
 
-    function handleKeyDown(event: KeyboardEvent) {
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       const editable = target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -113,8 +113,8 @@ export function QuickSearch() {
       setLoading(true);
       setError("");
       try {
-        const token = getToken();
-        const response = await fetch(`${API_URL}/search?q=${encodeURIComponent(trimmed)}`, {
+        const token = appMode ? getToken() : null;
+        const response = await fetch(`${API_URL}/search?q=${encodeURIComponent(trimmed)}${appMode ? "" : "&type=manual"}`, {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           signal: controller.signal,
           cache: "no-store"
@@ -148,11 +148,18 @@ export function QuickSearch() {
 
   function openResult(result: QuickResult) {
     setRecentSearches(saveRecentSearch(query || result.title));
+    const event = new Event("manualflow:navigate", { cancelable: true });
+    if (!window.dispatchEvent(event)) return;
     close();
+    const target = new URL(result.href, window.location.href);
+    if (target.pathname === window.location.pathname && target.hash) {
+      window.location.hash = target.hash;
+      return;
+    }
     router.push(result.href as Route);
   }
 
-  function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  function handleInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((index) => Math.min(index + 1, Math.max(results.length - 1, 0)));

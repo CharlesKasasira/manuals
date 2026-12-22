@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { ManualStatus, PageCommentKind, PageCommentStatus, PermissionAction, Prisma, ReviewDecision, ReviewState, Role, Visibility } from "@prisma/client";
+import { ManualStatus, PageCommentKind, PageCommentStatus, PermissionAction, Prisma, ReviewState, Role, Visibility } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
 import { AuditService } from "../common/audit.service";
 import { MailService } from "../mail/mail.service";
@@ -20,122 +20,147 @@ import {
   UpdatePageDto
 } from "./manuals.dto";
 
-type Actor = { id: string; role: Role } | null;
+import { Actor, capabilities, grantTarget, publishedWhere, workingWhere } from "./manual-access";
+import { pageOrder, publicationInclude, publishedContent, readerInclude, snapshot } from "./publication";
 
-const manualInclude = {
-  owner: { select: { id: true, name: true, email: true, role: true } },
-  space: true,
-  tags: { include: { tag: true } },
-  permissions: {
-    select: {
-      userId: true,
-      role: true,
-      team: { select: { members: { select: { userId: true } } } }
-    }
-  },
-  pages: {
-    orderBy: [{ parentId: "asc" as const }, { sortOrder: "asc" as const }, { title: "asc" as const }],
-    include: {
-      assignedOwner: { select: { id: true, name: true, email: true, role: true } },
-      comments: {
-        include: {
-          author: { select: { id: true, name: true, email: true, role: true } },
-          assignedTo: { select: { id: true, name: true, email: true, role: true } },
-          resolvedBy: { select: { id: true, name: true, email: true, role: true } },
-          mentions: { include: { user: { select: { id: true, name: true, email: true, role: true } } } }
-        },
-        orderBy: [{ status: "asc" as const }, { createdAt: "desc" as const }]
+function manualInclude(actor: Actor) {
+  return {
+    ...readerInclude(actor),
+    reviews: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, decision: true, comment: true } },
+    pages: {
+      orderBy: pageOrder,
+      include: {
+        assignedOwner: { select: { id: true, name: true, email: true, role: true } },
+        comments: {
+          include: {
+            author: { select: { id: true, name: true, email: true, role: true } },
+            assignedTo: { select: { id: true, name: true, email: true, role: true } },
+            resolvedBy: { select: { id: true, name: true, email: true, role: true } },
+            mentions: { include: { user: { select: { id: true, name: true, email: true, role: true } } } }
+          },
+          orderBy: [{ status: "asc" as const }, { createdAt: "desc" as const }]
+        }
       }
-    }
-  },
-  _count: { select: { feedback: true, follows: true, bookmarks: true } }
-};
+    },
+  } satisfies Prisma.ManualInclude;
+}
 
 @Injectable()
 export class ManualsService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly mail: MailService) {}
 
   async list(actor: Actor, filters: ListManualsDto = {}) {
-    const where: Prisma.ManualWhereInput = {
-      deletedAt: null,
-      AND: [this.visibilityWhere(actor)]
-    };
-
-    if (filters.status) {
-      where.status = filters.status;
-    } else if (!actor || actor.role === Role.user) {
-      where.status = ManualStatus.published;
-    }
-    if (filters.visibility) where.visibility = filters.visibility;
-    if (filters.space) where.space = { slug: filters.space };
-    if (filters.tag) {
-      where.tags = { some: { tag: { OR: [{ slug: filters.tag }, { name: { contains: filters.tag } }] } } };
-    }
-    if (filters.search) {
-      const q = filters.search;
-      const and = Array.isArray(where.AND) ? where.AND : [];
-      and.push({ OR: [
-        { title: { contains: q } },
-        { description: { contains: q } },
-        { pages: { some: { OR: [{ title: { contains: q } }, { contentPlain: { contains: q } }] } } },
-        { tags: { some: { tag: { OR: [{ name: { contains: q } }, { slug: { contains: q } }] } } } }
-      ] });
-      where.AND = and;
-    }
-
-    const manuals = await this.prisma.manual.findMany({
-      where,
-      include: manualInclude,
-      orderBy: [{ updatedAt: "desc" }],
-      take: 100
-    });
-    return manuals.map((manual) => this.serializeManual(manual, actor));
+    const results = await this.library(actor, filters);
+    return results.map(({ pages, ...summary }) => summary);
   }
 
-  async publicList(filters: ListManualsDto = {}) {
-    const where: Prisma.ManualWhereInput = {
-      deletedAt: null,
-      status: ManualStatus.published,
-      visibility: Visibility.public
-    };
-
-    if (filters.space) where.space = { slug: filters.space };
-    if (filters.tag) {
-      where.tags = { some: { tag: { OR: [{ slug: filters.tag }, { name: { contains: filters.tag } }] } } };
-    }
-    if (filters.search) {
-      const q = filters.search;
-      where.OR = [
-        { title: { contains: q } },
-        { description: { contains: q } },
-        { pages: { some: { OR: [{ title: { contains: q } }, { contentPlain: { contains: q } }] } } },
-        { tags: { some: { tag: { OR: [{ name: { contains: q } }, { slug: { contains: q } }] } } } }
-      ];
-    }
-
-    const manuals = await this.prisma.manual.findMany({
-      where,
-      include: manualInclude,
-      orderBy: [{ updatedAt: "desc" }],
-      take: 100
-    });
-    return manuals.map((manual) => this.serializeManual(manual, null));
+  publicList(filters: ListManualsDto = {}) {
+    return this.list(null, filters);
   }
 
-  async getBySlug(actor: Actor, slug: string) {
+  // Search and browsing use the same authorized representation. Never match
+  // against the working copy before deciding which version the caller can see.
+  async library(actor: Actor, filters: ListManualsDto = {}) {
+    let batch = await this.libraryBatch(actor, filters);
+    const results = batch.matches;
+    while (batch.next && results.length < 100) {
+      batch = await this.libraryBatch(actor, filters, batch.next);
+      results.push(...batch.matches);
+    }
+    return results.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).slice(0, 100);
+  }
+
+  private async libraryBatch(actor: Actor, filters: ListManualsDto, cursor?: string) {
+    const q = filters.search?.trim().toLowerCase();
+    const size = 50;
+    const rows = await this.prisma.manual.findMany({
+      where: this.readableManualWhere(actor),
+      include: {
+        ...readerInclude(actor),
+        pages: { ...publicationInclude.pages, select: { ...publicationInclude.pages.select, contentPlain: true } }
+      },
+      orderBy: [!actor || actor.role === Role.user ? { publishedAt: "desc" } : { updatedAt: "desc" }, { id: "asc" }],
+      take: size,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {})
+    });
+    const snapshots = await this.publishedSnapshots(rows.filter(row => !Object.values(capabilities(actor, row)).some(Boolean)));
+    const matches = rows.map(row => {
+      const access = capabilities(actor, row);
+      const working = access.edit || access.review || access.publish;
+      const source = working ? { ...row, tags: row.tags.map(item => item.tag) } : publishedContent(row, snapshots.get(row.id));
+      const pages = source.pages.map(page => ({
+        id: page.id, slug: page.slug, title: page.title, status: page.status,
+        contentPlain: "contentPlain" in page ? page.contentPlain : this.toPlainText(page.publishedContentHtml || page.publishedMarkdown || "")
+      }));
+      const { id, title, slug, description, visibility, status, version, publishedAt, updatedAt, tags, space } = source;
+      const signals = this.buildKnowledgeSignals(row, pages);
+      return {
+        id, title, slug, description, visibility, status, version, publishedAt, updatedAt, tags, space, pages,
+        viewCount: row.viewCount, access,
+        knowledgeSignals: { pageCount: pages.length, readingTimeMinutes: signals.readingTimeMinutes, reviewDueStatus: signals.reviewDueStatus }
+      };
+    }).filter(item => {
+      if (filters.status && filters.status !== item.status) return false;
+      if (filters.visibility && filters.visibility !== item.visibility) return false;
+      if (filters.space && filters.space !== item.space?.slug) return false;
+      if (filters.tag && !item.tags.some(tag => tag.slug === filters.tag || tag.name === filters.tag)) return false;
+      return !q || [item.title, item.description, item.space?.name, ...item.tags.map(t => t.name),
+        ...item.pages.flatMap(p => [p.title, p.contentPlain])].some(value => value?.toLowerCase().includes(q));
+    });
+    return { matches, next: rows.length === size ? rows[size - 1].id : undefined };
+  }
+
+  // Fetch only linked releases. Sorting entire version histories can exhaust
+  // MySQL's sort buffer when a snapshot contains large images.
+  private async publishedSnapshots(rows: { id: string; publishedVersionId: string | null }[]) {
+    const linked = new Map(rows.filter(row => row.publishedVersionId).map(row => [row.publishedVersionId!, row.id]));
+    const snapshots = new Map<string, Prisma.JsonValue>();
+    if (!linked.size) return snapshots;
+    const versions = await this.prisma.manualVersion.findMany({
+      where: { id: { in: Array.from(linked.keys()) } },
+      select: { id: true, manualId: true, snapshot: true }
+    });
+    for (const version of versions) {
+      if (linked.get(version.id) === version.manualId) snapshots.set(version.manualId, version.snapshot);
+    }
+    return snapshots;
+  }
+
+  private async reader(manual: Prisma.ManualGetPayload<{ include: ReturnType<typeof readerInclude> }>, actor: Actor) {
+    if (manual.deletedAt || manual.status === "archived" || (!manual.publishedAt && manual.status !== "published")) {
+      throw new NotFoundException("Published manual not found.");
+    }
+    const snapshots = await this.publishedSnapshots([manual]);
+    const published = publishedContent(manual, snapshots.get(manual.id));
+    const pages = published.pages.map(page => ({
+      ...page, contentPlain: this.toPlainText(page.publishedContentHtml || page.publishedMarkdown || "")
+    }));
+    const { qualityScore, ...knowledgeSignals } = this.buildKnowledgeSignals(published, pages);
+    return {
+      ...published, pages, tableOfContents: this.buildTree(pages), knowledgeSignals,
+      ...(actor ? { viewCount: manual.viewCount, owner: { name: manual.owner.name }, access: capabilities(actor, manual) } : {})
+    };
+  }
+
+  async forViewer(actor: Actor, key: { slug: string } | { id: string }, readerOnly = false) {
+    const working = !readerOnly && actor && actor.role !== Role.user;
     const manual = await this.prisma.manual.findFirst({
-      where: { slug, deletedAt: null, ...this.visibilityWhere(actor) },
-      include: manualInclude
+      where: { ...key, ...(working ? this.readableManualWhere(actor) : publishedWhere(actor)) },
+      include: working ? manualInclude(actor) : readerInclude(actor)
     });
     if (!manual) throw new NotFoundException("Manual not found.");
-    if (!this.canManageAll(actor) && manual.status !== ManualStatus.published && manual.ownerId !== actor?.id) {
-      throw new NotFoundException("Manual not found.");
-    }
+    const access = capabilities(actor, manual);
+    if (working && (access.edit || access.review || access.publish)) return this.serializeManual(manual, actor);
+    return this.reader(manual, actor);
+  }
 
-    if (actor?.id) {
-      await this.prisma.manual.update({ where: { id: manual.id }, data: { viewCount: { increment: 1 } } });
+  async getBySlug(actor: Actor, slug: string, readerOnly = false) {
+    const result = await this.forViewer(actor, { slug }, readerOnly);
+    if (actor && (readerOnly || !Object.values(result.access ?? {}).some(Boolean))) {
+      // Counting a read must not change the content timestamp.
+      await this.prisma.$executeRaw`UPDATE \`Manual\` SET viewCount = viewCount + 1 WHERE id = ${result.id}`;
     }
-    return this.serializeManual(manual, actor);
+    return result;
   }
 
   async create(actor: NonNullable<Actor>, dto: CreateManualDto) {
@@ -148,10 +173,11 @@ export class ManualsService {
         ownerId: actor.id,
         spaceId: dto.spaceId,
         visibility: dto.visibility ?? Visibility.internal,
+        version: 0,
         status: ManualStatus.draft,
         reviewState: ReviewState.none
       },
-      include: manualInclude
+      include: manualInclude(actor)
     });
     await this.syncTags(manual.id, dto.tagNames ?? []);
     await this.audit.record({ event: "manual_created", actorId: actor.id, entityType: "manual", entityId: manual.id });
@@ -160,16 +186,16 @@ export class ManualsService {
 
   async update(actor: NonNullable<Actor>, id: string, dto: UpdateManualDto) {
     const manual = await this.requireManualForWrite(actor, id);
-    const titleChanged = dto.title && dto.title !== manual.title;
-    const data: Prisma.ManualUpdateInput = {
-      title: dto.title,
-      description: dto.description,
-      space: dto.spaceId ? { connect: { id: dto.spaceId } } : undefined,
-      visibility: dto.visibility,
-      slug: titleChanged ? await this.uniqueManualSlug(this.slugify(dto.title!), id) : undefined
-    };
-    const updated = await this.prisma.manual.update({ where: { id }, data, include: manualInclude });
-    if (dto.tagNames) await this.syncTags(id, dto.tagNames);
+    const updated = await this.prisma.$transaction(async tx => {
+      if (dto.title !== undefined || dto.description !== undefined || dto.spaceId || dto.tagNames) {
+        await this.beginEdit(tx, id);
+      }
+      if (dto.tagNames) await this.syncTags(id, dto.tagNames, tx);
+      // Keep shared URLs stable when an author renames a manual.
+      return tx.manual.update({ where: { id }, data: {
+        title: dto.title, description: dto.description, spaceId: dto.spaceId, visibility: dto.visibility
+      } });
+    });
     await this.audit.record({
       event: dto.visibility && dto.visibility !== manual.visibility ? "visibility_changed" : "manual_updated",
       actorId: actor.id,
@@ -187,107 +213,104 @@ export class ManualsService {
     return { ok: true };
   }
 
+  // Claim the current state in the same transaction as its side effects. A
+  // concurrent edit, duplicate click or stale decision must not publish content.
+  private async transition(tx: Prisma.TransactionClient, id: string, from: Prisma.ManualWhereInput, data: Prisma.ManualUpdateManyMutationInput) {
+    const { count } = await tx.manual.updateMany({ where: { id, deletedAt: null, ...from }, data });
+    if (!count) throw new BadRequestException("This action is no longer available. Refresh the manual and try again.");
+  }
+
+  private async beginEdit(tx: Prisma.TransactionClient, id: string) {
+    await this.transition(tx, id, { status: { not: "archived" } }, { status: "draft", reviewState: "none" });
+    // Freeze older imports before changing any page title, position or content.
+    const legacy = await tx.manual.findFirst({
+      where: { id, publishedAt: { not: null }, publishedVersionId: null }, include: publicationInclude
+    });
+    if (legacy) {
+      const saved = snapshot(legacy, false) as Prisma.InputJsonValue;
+      const version = await tx.manualVersion.upsert({
+        where: { manualId_version: { manualId: id, version: legacy.version } },
+        create: { manualId: id, version: legacy.version, snapshot: saved },
+        update: { snapshot: saved }
+      });
+      await tx.manual.update({ where: { id }, data: { publishedVersionId: version.id } });
+    }
+  }
+
   async submitReview(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
     await this.requireManualForWrite(actor, id);
-    await this.prisma.$transaction([
-      this.prisma.manual.update({ where: { id }, data: { status: ManualStatus.in_review, reviewState: ReviewState.pending } }),
-      this.prisma.reviewRequest.create({
-        data: { manualId: id, requestedById: actor.id, decision: ReviewDecision.submitted, comment: dto.comment ?? null }
-      })
-    ]);
+    await this.prisma.$transaction(async tx => {
+      await this.transition(tx, id, {
+        OR: [{ status: "draft" }, { status: "published", pages: { some: { status: "draft" } } }],
+        pages: { some: {} }
+      }, { status: "in_review", reviewState: "pending" });
+      await tx.reviewRequest.create({
+        data: { manualId: id, requestedById: actor.id, decision: "submitted", comment: dto.comment ?? null }
+      });
+    });
     await this.audit.record({ event: "manual_submitted_for_review", actorId: actor.id, entityType: "manual", entityId: id });
     return this.getById(actor, id);
   }
 
-  async approve(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
-    this.assertManager(actor);
-    await this.requireManualWorkflowAccess(actor, id, [PermissionAction.review]);
-    await this.prisma.$transaction([
-      this.prisma.manual.update({ where: { id }, data: { status: ManualStatus.approved, reviewState: ReviewState.approved, lastReviewedAt: new Date() } }),
-      this.prisma.reviewRequest.create({
-        data: { manualId: id, requestedById: actor.id, reviewerId: actor.id, decision: ReviewDecision.approved, comment: dto.comment ?? null, decidedAt: new Date() }
-      })
-    ]);
-    await this.audit.record({ event: "manual_approved", actorId: actor.id, entityType: "manual", entityId: id });
-    return this.getById(actor, id);
+  approve(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
+    return this.decideReview(actor, id, dto, "approved");
   }
 
-  async requestChanges(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
-    this.assertManager(actor);
-    await this.requireManualWorkflowAccess(actor, id, [PermissionAction.review]);
-    await this.prisma.$transaction([
-      this.prisma.manual.update({ where: { id }, data: { status: ManualStatus.draft, reviewState: ReviewState.changes_requested } }),
-      this.prisma.reviewRequest.create({
-        data: { manualId: id, requestedById: actor.id, reviewerId: actor.id, decision: ReviewDecision.changes_requested, comment: dto.comment ?? null, decidedAt: new Date() }
-      })
-    ]);
+  requestChanges(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto) {
+    return this.decideReview(actor, id, dto, "changes_requested");
+  }
+
+  private async decideReview(actor: NonNullable<Actor>, id: string, dto: ReviewCommentDto, decision: "approved" | "changes_requested") {
+    await this.requireManualWorkflowAccess(actor, id, ["review"]);
+    await this.prisma.$transaction(async tx => {
+      await this.transition(tx, id, { status: "in_review", reviewState: "pending" }, {
+        status: decision === "approved" ? "approved" : "draft", reviewState: decision,
+        lastReviewedAt: decision === "approved" ? new Date() : undefined
+      });
+      const request = await tx.reviewRequest.findFirst({
+        where: { manualId: id, decision: "submitted" }, orderBy: { createdAt: "desc" }
+      });
+      if (!request || (dto.requestId && request.id !== dto.requestId)) {
+        throw new BadRequestException("This submission has changed. Refresh the manual before reviewing.");
+      }
+      await tx.reviewRequest.create({
+        data: { manualId: id, requestedById: request.requestedById, reviewerId: actor.id, decision, comment: dto.comment ?? null, decidedAt: new Date() }
+      });
+    });
+    await this.audit.record({ event: "manual_" + decision, actorId: actor.id, entityType: "manual", entityId: id });
     return this.getById(actor, id);
   }
 
   async publish(actor: NonNullable<Actor>, id: string) {
-    this.assertManager(actor);
-    await this.requireManualWorkflowAccess(actor, id, [PermissionAction.publish]);
-    const manual = await this.prisma.manual.findUnique({ where: { id }, include: { pages: true } });
-    if (!manual) throw new NotFoundException("Manual not found.");
-    if (manual.status === ManualStatus.archived) throw new BadRequestException("Archived manuals cannot be published.");
-    if (!this.hasPublishableChanges(manual)) {
-      throw new BadRequestException("Manual is already published with no unpublished changes.");
-    }
-    const nextVersion = manual.version + 1;
-
-    await this.prisma.$transaction(async (tx) => {
-      for (const page of manual.pages) {
+    await this.requireManualWorkflowAccess(actor, id, ["publish"]);
+    await this.prisma.$transaction(async tx => {
+      await this.transition(tx, id, { status: "approved", reviewState: "approved", pages: { some: {} } }, { status: "published" });
+      const manual = await tx.manual.findUniqueOrThrow({
+        where: { id }, include: { ...publicationInclude, pages: { orderBy: pageOrder } }
+      });
+      const nextVersion = manual.publishedAt || manual.publishedVersionId ? manual.version + 1 : 1;
+      const saved = snapshot(manual, true);
+      for (const page of saved.pages) {
         await tx.manualPage.update({
           where: { id: page.id },
           data: {
-            status: ManualStatus.published,
-            publishedContentJson: (page.draftContentJson ?? page.publishedContentJson ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-            publishedContentHtml: page.draftContentHtml ?? page.publishedContentHtml,
-            publishedMarkdown: page.draftMarkdown ?? page.publishedMarkdown
+            status: "published",
+            publishedContentJson: (page.publishedContentJson ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            publishedContentHtml: page.publishedContentHtml,
+            publishedMarkdown: page.publishedMarkdown
           }
         });
       }
-      await tx.manual.update({
-        where: { id },
-        data: {
-          status: ManualStatus.published,
-          reviewState: ReviewState.approved,
-          version: nextVersion,
-          publishedAt: new Date()
-        }
-      });
       const version = await tx.manualVersion.create({
-        data: { manualId: id, version: nextVersion, publishedBy: actor.id, snapshot: { manual, pages: manual.pages } }
+        data: { manualId: id, version: nextVersion, publishedBy: actor.id, snapshot: saved as Prisma.InputJsonValue }
       });
-      await tx.manual.update({ where: { id }, data: { publishedVersionId: version.id } });
+      await tx.manual.update({
+        where: { id }, data: { version: nextVersion, publishedAt: new Date(), publishedVersionId: version.id }
+      });
+      await tx.notificationOutbox.create({ data: { event: "manual_published", payload: { manualId: id, version: nextVersion } } });
     });
-
     await this.audit.record({ event: "manual_published", actorId: actor.id, entityType: "manual", entityId: id });
-    await this.prisma.notificationOutbox.create({
-      data: { event: "manual_published", payload: { manualId: id, version: nextVersion } }
-    });
     return this.getById(actor, id);
-  }
-
-  private hasPublishableChanges(manual: Prisma.ManualGetPayload<{ include: { pages: true } }>) {
-    if (manual.status !== ManualStatus.published) return true;
-    return manual.pages.some((page) => {
-      const nextPublishedJson = page.draftContentJson ?? page.publishedContentJson ?? null;
-      const currentPublishedJson = page.publishedContentJson ?? null;
-      const nextPublishedHtml = page.draftContentHtml ?? page.publishedContentHtml ?? null;
-      const currentPublishedHtml = page.publishedContentHtml ?? null;
-      const nextPublishedMarkdown = page.draftMarkdown ?? page.publishedMarkdown ?? null;
-      const currentPublishedMarkdown = page.publishedMarkdown ?? null;
-
-      return page.status !== ManualStatus.published ||
-        !this.jsonEqual(nextPublishedJson, currentPublishedJson) ||
-        nextPublishedHtml !== currentPublishedHtml ||
-        nextPublishedMarkdown !== currentPublishedMarkdown;
-    });
-  }
-
-  private jsonEqual(left: Prisma.JsonValue | null, right: Prisma.JsonValue | null) {
-    return JSON.stringify(left) === JSON.stringify(right);
   }
 
   async archive(actor: NonNullable<Actor>, id: string) {
@@ -298,26 +321,30 @@ export class ManualsService {
   }
 
   async listPages(actor: NonNullable<Actor>, manualId: string) {
-    await this.requireManualReadable(actor, manualId);
-    return this.prisma.manualPage.findMany({ where: { manualId }, orderBy: [{ sortOrder: "asc" }, { title: "asc" }] });
+    return (await this.forViewer(actor, { id: manualId })).pages;
   }
 
   async createPage(actor: NonNullable<Actor>, manualId: string, dto: CreatePageDto) {
     await this.requireManualForWrite(actor, manualId);
-    const page = await this.prisma.manualPage.create({
-      data: {
-        manualId,
-        title: dto.title,
-        slug: await this.uniquePageSlug(manualId, this.slugify(dto.title)),
-        parentId: dto.parentId ?? null,
-        sortOrder: dto.sortOrder ?? 0,
-        draftContentJson: dto.contentJson as Prisma.InputJsonValue | undefined,
-        draftContentHtml: dto.contentHtml ?? null,
-        draftMarkdown: dto.markdown ?? null,
-        contentPlain: this.toPlainText(dto.markdown ?? dto.contentHtml ?? dto.title),
-        createdById: actor.id,
-        updatedById: actor.id
-      }
+    const slug = await this.uniquePageSlug(manualId, this.slugify(dto.title));
+    const page = await this.prisma.$transaction(async tx => {
+      await this.beginEdit(tx, manualId);
+      await this.checkParent(tx, manualId, dto.parentId);
+      return tx.manualPage.create({
+        data: {
+          manualId,
+          title: dto.title,
+          slug,
+          parentId: dto.parentId ?? null,
+          sortOrder: dto.sortOrder ?? 0,
+          draftContentJson: dto.contentJson as Prisma.InputJsonValue | undefined,
+          draftContentHtml: dto.contentHtml ?? null,
+          draftMarkdown: dto.markdown ?? null,
+          contentPlain: this.toPlainText(dto.markdown ?? dto.contentHtml ?? dto.title),
+          createdById: actor.id,
+          updatedById: actor.id
+        }
+      });
     });
     await this.audit.record({ event: "manual_updated", actorId: actor.id, entityType: "page", entityId: page.id });
     return page;
@@ -327,20 +354,23 @@ export class ManualsService {
     const page = await this.prisma.manualPage.findUnique({ where: { id: pageId } });
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
-    return this.prisma.manualPage.update({
-      where: { id: pageId },
-      data: {
-        title: dto.title,
-        slug: dto.title && dto.title !== page.title ? await this.uniquePageSlug(page.manualId, this.slugify(dto.title), pageId) : undefined,
-        parentId: dto.parentId,
-        sortOrder: dto.sortOrder,
-        draftContentJson: dto.contentJson as Prisma.InputJsonValue | undefined,
-        draftContentHtml: dto.contentHtml,
-        draftMarkdown: dto.markdown,
-        contentPlain: this.toPlainText(dto.markdown ?? dto.contentHtml ?? dto.title ?? page.title),
-        updatedById: actor.id,
-        status: ManualStatus.draft
-      }
+    return this.prisma.$transaction(async tx => {
+      await this.beginEdit(tx, page.manualId);
+      await this.checkParent(tx, page.manualId, dto.parentId, pageId);
+      return tx.manualPage.update({
+        where: { id: pageId },
+        data: {
+          title: dto.title,
+          parentId: dto.parentId,
+          sortOrder: dto.sortOrder,
+          draftContentJson: dto.contentJson as Prisma.InputJsonValue | undefined,
+          draftContentHtml: dto.contentHtml,
+          draftMarkdown: dto.markdown,
+          contentPlain: dto.markdown !== undefined || dto.contentHtml !== undefined ? this.toPlainText(dto.markdown ?? dto.contentHtml ?? "") : undefined,
+          updatedById: actor.id,
+          status: ManualStatus.draft
+        }
+      });
     });
   }
 
@@ -350,18 +380,38 @@ export class ManualsService {
     const page = await this.prisma.manualPage.findUnique({ where: { id: first.id } });
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
-    await this.prisma.$transaction(dto.pages.map((item) => this.prisma.manualPage.update({
-      where: { id: item.id },
-      data: { parentId: item.parentId ?? null, sortOrder: item.sortOrder }
-    })));
+    await this.prisma.$transaction(async tx => {
+      await this.beginEdit(tx, page.manualId);
+      for (const item of dto.pages) {
+        const { count } = await tx.manualPage.updateMany({
+          where: { id: item.id, manualId: page.manualId }, data: { parentId: item.parentId ?? null, sortOrder: item.sortOrder }
+        });
+        if (!count) throw new BadRequestException("All pages must belong to the same manual.");
+      }
+      for (const item of dto.pages) await this.checkParent(tx, page.manualId, item.parentId, item.id);
+    });
     return { ok: true };
+  }
+
+  private async checkParent(tx: Prisma.TransactionClient, manualId: string, parentId?: string | null, pageId?: string) {
+    const seen = new Set([pageId]);
+    while (parentId) {
+      if (seen.has(parentId)) throw new BadRequestException("Pages cannot contain themselves.");
+      seen.add(parentId);
+      const parent = await tx.manualPage.findFirst({ where: { id: parentId, manualId }, select: { parentId: true } });
+      if (!parent) throw new BadRequestException("Parent must belong to this manual.");
+      parentId = parent.parentId;
+    }
   }
 
   async deletePage(actor: NonNullable<Actor>, pageId: string) {
     const page = await this.prisma.manualPage.findUnique({ where: { id: pageId } });
     if (!page) throw new NotFoundException("Page not found.");
     await this.requireManualForWrite(actor, page.manualId);
-    await this.prisma.manualPage.delete({ where: { id: pageId } });
+    await this.prisma.$transaction(async tx => {
+      await this.beginEdit(tx, page.manualId);
+      await tx.manualPage.delete({ where: { id: pageId } });
+    });
     return { ok: true };
   }
 
@@ -387,7 +437,7 @@ export class ManualsService {
   async pageComments(actor: NonNullable<Actor>, pageId: string) {
     const page = await this.prisma.manualPage.findUnique({ where: { id: pageId } });
     if (!page) throw new NotFoundException("Page not found.");
-    await this.requireManualReadable(actor, page.manualId);
+    await this.requireManualWorkflowAccess(actor, page.manualId, ["contribute", "review", "publish"]);
     return this.prisma.pageComment.findMany({
       where: { pageId },
       include: this.pageCommentInclude(),
@@ -441,7 +491,7 @@ export class ManualsService {
   }
 
   async collaborators(actor: NonNullable<Actor>, manualId: string) {
-    const manual = await this.requireManualReadable(actor, manualId);
+    const manual = await this.requireManualWorkflowAccess(actor, manualId, ["contribute", "review", "publish"]);
     const users = await this.prisma.user.findMany({
       where: {
         deletedAt: null,
@@ -490,9 +540,9 @@ export class ManualsService {
   }
 
   async shareEmail(actor: NonNullable<Actor>, manualId: string, dto: ShareManualEmailDto) {
-    const manual = await this.requireManualReadable(actor, manualId);
+    const manual = await this.publishedById(actor, manualId);
     const sender = actor.id ? await this.prisma.user.findUnique({ where: { id: actor.id }, select: { name: true, email: true } }) : null;
-    const url = this.mail.appUrl(`/manuals/${manual.slug}`);
+    const url = this.mail.appUrl(manual.visibility === "public" ? `/manuals/${manual.slug}` : `/app/manuals/${manual.slug}/reader`);
     const intro = sender ? `${sender.name} shared a manual with you.` : "A manual was shared with you.";
     const message = dto.message?.trim();
 
@@ -511,7 +561,7 @@ export class ManualsService {
   }
 
   async createShareLink(actor: NonNullable<Actor>, manualId: string, dto: CreateShareLinkDto) {
-    const manual = await this.requireManualReadable(actor, manualId);
+    const manual = await this.publishedById(actor, manualId);
     const token = randomBytes(24).toString("base64url");
     const expiresAt = new Date(Date.now() + (dto.expiresInDays ?? 7) * 86_400_000);
     const link = await this.prisma.manualShareLink.create({
@@ -531,73 +581,44 @@ export class ManualsService {
   async getByShareToken(token: string) {
     const shareLink = await this.prisma.manualShareLink.findUnique({
       where: { tokenHash: this.shareTokenHash(token) },
-      include: { manual: { include: manualInclude } }
+      include: { manual: { include: readerInclude(null) } }
     });
     if (!shareLink || shareLink.revokedAt || shareLink.expiresAt.getTime() < Date.now() || shareLink.manual.deletedAt) {
       throw new NotFoundException("Share link not found or expired.");
     }
     await this.prisma.manualShareLink.update({ where: { id: shareLink.id }, data: { lastUsedAt: new Date() } });
-    return this.serializeManual(shareLink.manual, null);
+    return this.reader(shareLink.manual, null);
   }
 
   async offlinePack(actor: Actor, manualId: string, token?: string) {
-    const manual = token ? await this.getByShareToken(token) : await this.getById(actor, manualId);
-    if (!token) await this.requireManualReadable(actor, manualId);
+    const manual = token ? await this.getByShareToken(token) : await this.publishedById(actor, manualId);
     return { fileName: `${this.slugify(manual.title)}-offline.html`, html: this.buildOfflineHtml(manual) };
   }
 
   async pdfExport(actor: Actor, manualId: string, token?: string) {
-    const manual = token ? await this.getByShareToken(token) : await this.getById(actor, manualId);
-    if (!token) await this.requireManualReadable(actor, manualId);
+    const manual = token ? await this.getByShareToken(token) : await this.publishedById(actor, manualId);
     return {
       fileName: `${this.slugify(manual.title)}.pdf`,
       buffer: this.buildManualPdf(manual)
     };
   }
 
-  async getById(actor: Actor, id: string) {
-    const manual = await this.prisma.manual.findUnique({ where: { id }, include: manualInclude });
+  private async publishedById(actor: Actor, id: string) {
+    const manual = await this.prisma.manual.findFirst({ where: { id, ...publishedWhere(actor) }, include: readerInclude(actor) });
+    if (!manual) throw new NotFoundException("Published manual not found.");
+    return this.reader(manual, actor);
+  }
+
+  private async getById(actor: Actor, id: string) {
+    const manual = await this.prisma.manual.findUnique({ where: { id }, include: manualInclude(actor) });
     if (!manual || manual.deletedAt) throw new NotFoundException("Manual not found.");
     return this.serializeManual(manual, actor);
   }
 
-  visibilityWhere(actor: Actor): Prisma.ManualWhereInput {
-    if (this.canManageAll(actor)) return {};
-    if (!actor) return { visibility: Visibility.public, status: ManualStatus.published };
-    if (actor.role === Role.manager) {
-      return {
-        OR: [
-          { status: ManualStatus.published, visibility: { in: [Visibility.public, Visibility.internal] } },
-          { ownerId: actor.id },
-          { permissions: { some: { userId: actor.id, action: "read" } } },
-          { permissions: { some: { team: { members: { some: { userId: actor.id } } }, action: "read" } } },
-          { permissions: { some: { role: actor.role, action: "read" } } }
-        ]
-      };
-    }
-    return {
-      OR: [
-        { status: ManualStatus.published, visibility: { in: [Visibility.public, Visibility.internal] } },
-        { permissions: { some: { userId: actor.id, action: "read" } } },
-        { permissions: { some: { team: { members: { some: { userId: actor.id } } }, action: "read" } } },
-        { permissions: { some: { role: actor.role, action: "read" } } }
-      ]
-    };
-  }
-
   readableManualWhere(actor: Actor): Prisma.ManualWhereInput {
-    const where: Prisma.ManualWhereInput = {
-      deletedAt: null,
-      AND: [this.visibilityWhere(actor)]
-    };
-    if (!this.canManageAll(actor)) {
-      where.OR = [{ status: ManualStatus.published }, { ownerId: actor?.id ?? "__no_actor__" }];
-    }
-    return where;
-  }
-
-  canManageAll(actor: Actor) {
-    return actor?.role === Role.admin;
+    if (actor?.role === Role.admin) return { deletedAt: null };
+    if (!actor || actor.role === Role.user) return publishedWhere(actor);
+    return { deletedAt: null, OR: [publishedWhere(actor), workingWhere(actor)] };
   }
 
   assertManager(actor: Actor): asserts actor is NonNullable<Actor> {
@@ -605,17 +626,11 @@ export class ManualsService {
   }
 
   async requireManualForWrite(actor: NonNullable<Actor>, manualId: string) {
-    const manual = await this.prisma.manual.findUnique({ where: { id: manualId } });
-    if (!manual || manual.deletedAt) throw new NotFoundException("Manual not found.");
-    if (actor.role === Role.admin || manual.ownerId === actor.id) return manual;
-    const permitted = await this.prisma.permissionGrant.findFirst({
-      where: { manualId, OR: [{ userId: actor.id }, { role: actor.role }], action: { in: ["contribute", "publish", "administer"] } }
-    });
-    if (!permitted) throw new ForbiddenException("You cannot modify this manual.");
-    return manual;
+    return this.requireManualWorkflowAccess(actor, manualId, [PermissionAction.contribute]);
   }
 
   private async requireManualWorkflowAccess(actor: NonNullable<Actor>, manualId: string, actions: PermissionAction[]) {
+    this.assertManager(actor);
     const manual = await this.prisma.manual.findUnique({ where: { id: manualId } });
     if (!manual || manual.deletedAt) throw new NotFoundException("Manual not found.");
     if (actor.role === Role.admin || manual.ownerId === actor.id) return manual;
@@ -625,11 +640,7 @@ export class ManualsService {
       where: {
         manualId,
         action: { in: allowedActions },
-        OR: [
-          { userId: actor.id },
-          { role: actor.role },
-          { team: { members: { some: { userId: actor.id } } } }
-        ]
+        ...grantTarget(actor)
       }
     });
     if (!permitted) throw new ForbiddenException("You cannot perform this workflow action on this manual.");
@@ -642,16 +653,16 @@ export class ManualsService {
     return manual;
   }
 
-  async syncTags(manualId: string, tagNames: string[]) {
-    await this.prisma.manualTag.deleteMany({ where: { manualId } });
+  async syncTags(manualId: string, tagNames: string[], tx: Prisma.TransactionClient = this.prisma) {
+    await tx.manualTag.deleteMany({ where: { manualId } });
     for (const raw of tagNames.map((name) => name.trim()).filter(Boolean)) {
       const slug = this.slugify(raw);
-      const tag = await this.prisma.tag.upsert({
+      const tag = await tx.tag.upsert({
         where: { slug },
-        update: { name: raw },
+        update: {},
         create: { name: raw, slug }
       });
-      await this.prisma.manualTag.create({ data: { manualId, tagId: tag.id } });
+      await tx.manualTag.create({ data: { manualId, tagId: tag.id } });
     }
   }
 
@@ -696,6 +707,8 @@ export class ManualsService {
     const pages = manual.pages ?? [];
     const serializedManual = { ...manual };
     delete serializedManual.permissions;
+    delete serializedManual.versions;
+    serializedManual.access = capabilities(actor, manual);
     const allKnowledgeSignals = this.buildKnowledgeSignals(manual, pages);
     const showQualityScore = this.canViewQualityScore(manual, actor);
     const knowledgeSignals = showQualityScore ? allKnowledgeSignals : { ...allKnowledgeSignals };
@@ -808,7 +821,7 @@ export class ManualsService {
     const pages = this.flattenPages(manual.tableOfContents ?? manual.pages ?? []);
     const toc = pages.map((page: any) => `<li><a href="#page-${this.escapeHtml(page.slug)}">${this.escapeHtml(page.title)}</a></li>`).join("");
     const sections = pages.map((page: any) => {
-      const body = page.publishedContentHtml || page.draftContentHtml || this.escapeHtml(page.publishedMarkdown || page.draftMarkdown || "No content yet.").replace(/\n/g, "<br>");
+      const body = page.publishedContentHtml || this.escapeHtml(page.publishedMarkdown || "No content yet.").replace(/\n/g, "<br>");
       return `<section id="page-${this.escapeHtml(page.slug)}"><h2>${this.escapeHtml(page.title)}</h2>${body}</section>`;
     }).join("\n");
 
@@ -872,7 +885,7 @@ export class ManualsService {
     for (const page of pages) {
       pdf.addPage();
       pdf.text(page.title || "Untitled page", 48, 72, 22, "bold", 500);
-      const body = this.decodeEntities(this.toPlainText(page.publishedContentHtml || page.draftContentHtml || page.publishedMarkdown || page.draftMarkdown || "No content yet."));
+      const body = this.decodeEntities(this.toPlainText(page.publishedContentHtml || page.publishedMarkdown || "No content yet."));
       pdf.multiline(body || "No content yet.", 48, 116, 11, 500, 17);
     }
 
@@ -1012,7 +1025,7 @@ class SimplePdfDocument {
   }
 
   private cleanText(value: string) {
-    return String(value).replace(/[^\x09\x0A\x0D\x20-\x7E]/g, "").trim();
+    return String(value).replace(/[^\t\n\r -~]/g, "").trim();
   }
 
   private escapePdf(value: string) {

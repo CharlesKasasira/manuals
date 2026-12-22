@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Aligned navigation, page headings, and content across the workspace, public library, and reader using one responsive page width and shared side padding.
+
+- Updated Files with a gallery and compact list, search, visibility filters, sorting, and a combined preview and usage dialog. Uploads support drag and drop, skipped scans are labeled accurately, and only authorized users see deletion controls.
+
+- Fixed MySQL sort memory errors on large manuals by loading published snapshots directly by ID.
+
+- Kept published manuals available during revisions and isolated reader views, search, links and exports from drafts and discussion. Required current approval for publication and limited review queues to actionable submissions.
+- Consolidated the workspace around Manuals, Reviews, Files and Settings with role-aware navigation, mobile contents, page search, draft preview and unsaved-change warnings.
+- Split the rich text editor from the publishing workflow and shared access rules across the API. Fixed the compiled API entry point and added an ESLint flat config using the existing locked versions of `@eslint/js` (^9.39.4) and `@typescript-eslint/parser` (^8.60.0) as direct development dependencies.
+
 - Smoothed manual reader scrolling by avoiding scroll-time React rerenders and stabilizing missing content images.
 - Added pasted image support in the manual editor by uploading clipboard images into the asset library before insertion.
 - Raised the API request body limit for rich manual page saves, configurable with `API_BODY_LIMIT`.

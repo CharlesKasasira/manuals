@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { clipboardImageFiles, governanceStepsForStatus, reorderPagesForDrop, slashCommandsForQuery } from "./manual-editor";
+import { clipboardImageFiles, slashCommandsForQuery } from "./rich-manual-editor";
+import { governanceStepsForStatus, reorderPagesForDrop } from "./manual-editor";
 import type { ManualPage } from "@/lib/types";
 
 describe("slashCommandsForQuery", () => {
@@ -84,14 +85,14 @@ describe("governanceStepsForStatus", () => {
       "complete",
       "active",
       "upcoming",
-      "upcoming",
       "upcoming"
     ]);
   });
 
-  it("surfaces changes requested as its own workflow step", () => {
-    const steps = governanceStepsForStatus("in_review", "changes_requested");
+  it("returns changes requested to the first step", () => {
+    const steps = governanceStepsForStatus("draft", "changes_requested");
 
+    expect(governanceStepsForStatus("published").map(step => step.id)).not.toContain("changes_requested");
     expect(steps.find((step) => step.id === "changes_requested")?.state).toBe("active");
   });
 });

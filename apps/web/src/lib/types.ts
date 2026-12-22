@@ -1,6 +1,5 @@
-export type Role = "user" | "manager" | "admin";
-export type ManualStatus = "draft" | "in_review" | "approved" | "published" | "archived";
-export type Visibility = "public" | "internal" | "private" | "restricted";
+import type { UserRole as Role, ManualStatus, Visibility } from "@manualflow/shared";
+export type { Role, ManualStatus, Visibility };
 export type PermissionAction = "read" | "contribute" | "review" | "publish" | "administer";
 export type PageCommentKind = "comment" | "reviewer_note" | "change_request";
 export type PageCommentStatus = "open" | "resolved";
@@ -53,6 +52,7 @@ export type ManualPage = {
 };
 
 export type Manual = {
+  access?: { edit: boolean; review: boolean; publish: boolean };
   id: string;
   title: string;
   slug: string;
@@ -61,6 +61,7 @@ export type Manual = {
   visibility: Visibility;
   version: number;
   reviewState: string;
+  reviews?: Array<Pick<ReviewRequest, "id" | "decision" | "comment">>;
   viewCount: number;
   updatedAt: string;
   publishedAt?: string | null;
@@ -98,6 +99,7 @@ export type ReviewRequest = {
 
 export type Asset = {
   id: string;
+  canDelete?: boolean;
   fileName: string;
   mimeType?: string | null;
   sizeBytes?: number | null;

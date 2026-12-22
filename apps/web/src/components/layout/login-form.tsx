@@ -4,6 +4,7 @@ import type React from "react";
 import { useEffect, useState } from "react";
 import type { Route } from "next";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { BookOpen, Eye, EyeOff, Home, KeyRound, Mail } from "lucide-react";
 import { API_URL, api, setToken } from "@/lib/api";
@@ -30,6 +31,7 @@ function readableAuthError(error: unknown, fallback: string) {
 
 export function LoginForm() {
   const router = useRouter();
+  const client = useQueryClient();
   const searchParams = useSearchParams();
   const resetToken = searchParams.get("resetToken") ?? "";
   const ssoToken = searchParams.get("ssoToken") ?? "";
@@ -45,9 +47,10 @@ export function LoginForm() {
 
   useEffect(() => {
     if (!ssoToken) return;
+    client.clear();
     setToken(ssoToken);
     router.replace((nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app") as Route);
-  }, [nextPath, router, ssoToken]);
+  }, [client, nextPath, router, ssoToken]);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +75,7 @@ export function LoginForm() {
         method: "POST",
         body: JSON.stringify({ email, password })
       });
+      client.clear();
       setToken(response.data.token);
       router.push((nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/app") as Route);
     } catch (err) {
@@ -118,8 +122,8 @@ export function LoginForm() {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center bg-panel px-4">
-      <div className="absolute right-4 top-4 flex items-center gap-2">
+    <main className="page-container grid min-h-screen place-items-center bg-panel py-20">
+      <div className="page-container absolute inset-x-0 top-4 flex justify-end gap-2">
         <Link href="/" className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-line bg-white px-3 text-sm font-semibold text-slate-700 shadow-soft transition hover:bg-slate-50">
           <Home size={16} />
           Home

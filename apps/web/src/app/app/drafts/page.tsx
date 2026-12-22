@@ -1,5 +1,5 @@
-import { DraftManuals } from "@/components/manuals/draft-manuals";
+import { redirect } from "next/navigation";
 
-export default function DraftsPage() {
-  return <DraftManuals />;
+export default function Page() {
+  redirect("/app/manuals?status=draft");
 }

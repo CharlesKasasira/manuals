@@ -13,7 +13,7 @@ export default async function ManualsPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <Topbar />
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      <main className="page-container py-6">
         <ManualBrowser manuals={manuals} initialQuery={q} />
       </main>
     </>

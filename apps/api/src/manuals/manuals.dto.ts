@@ -131,6 +131,10 @@ export class FeedbackDto {
 export class ReviewCommentDto {
   @IsOptional()
   @IsString()
+  requestId?: string;
+
+  @IsOptional()
+  @IsString()
   comment?: string;
 }
 

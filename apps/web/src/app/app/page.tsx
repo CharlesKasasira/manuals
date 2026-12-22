@@ -1,5 +1,5 @@
-import { DashboardPanel } from "@/components/console/console-panels";
+import { redirect } from "next/navigation";
 
-export default function DashboardPage() {
-  return <DashboardPanel />;
+export default function Page() {
+  redirect("/app/manuals");
 }
